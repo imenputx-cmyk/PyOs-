@@ -5,6 +5,7 @@
 
 CC      := gcc
 LD      := ld
+AS      := nasm
 BUILD   := build
 ISO     := $(BUILD)/pyos.iso
 KERNEL  := $(BUILD)/kernel.elf
@@ -15,19 +16,27 @@ CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra \
            -ffreestanding -fno-stack-protector -fno-stack-check \
            -fno-pic -fno-pie -fno-lto -m64 -march=x86-64 \
            -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mno-red-zone \
-           -mcmodel=kernel -Ikernel/include -Ilimine
+           -mcmodel=kernel -MMD -MP -Ikernel/include -Ilimine
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld
 
-SRCS    := $(wildcard kernel/src/*.c)
-OBJS    := $(patsubst kernel/src/%.c,$(BUILD)/obj/%.o,$(SRCS))
+C_SRCS   := $(shell find kernel/src -name '*.c')
+ASM_SRCS := $(shell find kernel/src -name '*.asm')
+OBJS     := $(patsubst kernel/src/%.c,$(BUILD)/obj/%.o,$(C_SRCS)) \
+            $(patsubst kernel/src/%.asm,$(BUILD)/obj/%.asm.o,$(ASM_SRCS))
 
-.PHONY: all run clean
+.PHONY: all run run-uefi test clean
 
 all: $(ISO)
 
 $(BUILD)/obj/%.o: kernel/src/%.c limine/limine
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/%.asm.o: kernel/src/%.asm
+	@mkdir -p $(dir $@)
+	$(AS) -f elf64 $< -o $@
+
+-include $(OBJS:.o=.d)
 
 $(KERNEL): $(OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
@@ -56,3 +65,14 @@ run: $(ISO)
 
 clean:
 	rm -rf $(BUILD)
+
+# UEFI ile calistir (gercek bilgisayarlarin cogu boyle acilir). Gerekli: apt install ovmf
+OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
+run-uefi: $(ISO)
+	qemu-system-x86_64 -M q35 -m 256M -smp 2 -cdrom $(ISO) -serial stdio \
+	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF)
+
+# Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
+test: $(ISO)
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --type "bilgi\ntest-bellek\n" | grep -q "Yığın testi geçti" \
+	    && echo "TEST BASARILI ($(BUILD)/test.png)" || (echo "TEST BASARISIZ"; exit 1)

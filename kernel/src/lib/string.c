@@ -31,3 +31,24 @@ size_t strlen(const char *s) {
     while (s[n]) n++;
     return n;
 }
+
+int strcmp(const char *a, const char *b) {
+    while (*a && *a == *b) { a++; b++; }
+    return (uint8_t)*a - (uint8_t)*b;
+}
+
+int strncmp(const char *a, const char *b, size_t n) {
+    for (; n; n--, a++, b++) {
+        if (*a != *b) return (uint8_t)*a - (uint8_t)*b;
+        if (!*a) return 0;
+    }
+    return 0;
+}
+
+char *strncpy_safe(char *dest, const char *src, size_t size) {
+    size_t i = 0;
+    if (size == 0) return dest;
+    for (; i + 1 < size && src[i]; i++) dest[i] = src[i];
+    dest[i] = '\0';
+    return dest;
+}

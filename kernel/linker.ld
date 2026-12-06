@@ -1,5 +1,7 @@
 /* linker.ld - Cekirdek dosyasinin bellekte nasil yerlesecegini anlatir.
- * Cekirdegi sanal adres alaninin en ust 2 GB'ina koyuyoruz (higher-half). */
+ * Cekirdegi sanal adres alaninin en ust 2 GB'ina koyuyoruz (higher-half).
+ * __xxx_start / __xxx_end sembolleri, vmm.c'de her bolume dogru izinleri
+ * (calistirilabilir, salt okunur, yazilabilir) vermek icin kullanilir. */
 OUTPUT_FORMAT(elf64-x86-64)
 ENTRY(kmain)
 
@@ -12,6 +14,7 @@ PHDRS {
 
 SECTIONS {
     . = 0xffffffff80000000;
+    __kernel_start = .;
 
     .limine_requests : {
         KEEP(*(.limine_requests_start))
@@ -20,14 +23,20 @@ SECTIONS {
     } :limine_requests
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
+    __text_start = .;
     .text   : { *(.text .text.*) } :text
+    __text_end = .;
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
+    __rodata_start = .;
     .rodata : { *(.rodata .rodata.*) } :rodata
+    __rodata_end = .;
 
     . = ALIGN(CONSTANT(MAXPAGESIZE));
+    __data_start = .;
     .data   : { *(.data .data.*) } :data
     .bss    : { *(.bss .bss.*) *(COMMON) } :data
+    __kernel_end = .;
 
     /DISCARD/ : { *(.eh_frame*) *(.note .note.*) }
 }

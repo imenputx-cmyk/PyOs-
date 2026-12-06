@@ -1,41 +1,46 @@
 #!/usr/bin/env python3
-"""PSF (PC Screen Font) dosyasini C dizisine cevirir: ASCII 0..127, 8x16."""
+"""PSF (PC Screen Font) dosyasini C koduna cevirir.
+
+Cikti iki tablo icerir:
+  font_glyphs[N][16]  : her karakterin 8x16 piksel deseni
+  font_map[]          : (Unicode kod noktasi -> glyph numarasi), siralanmis
+Boylece cekirdek UTF-8 metni (Turkce karakterler dahil) cizebilir.
+"""
 import gzip, struct, sys
 
 data = gzip.open(sys.argv[1]).read()
-if data[:4] == b'\x72\xb5\x4a\x86':          # PSF2
+umap = {}
+if data[:4] == b'\x72\xb5\x4a\x86':                       # PSF2
     _, _, hdr, flags, n, size, h, w = struct.unpack('<8I', data[:32])
     glyphs = data[hdr:hdr + n * size]
-    table = data[hdr + n * size:]
-    unicode_map = {}
     if flags & 1:
-        idx = 0
-        for entry in table.split(b'\xff')[:n]:
+        for idx, entry in enumerate(data[hdr + n * size:].split(b'\xff')[:n]):
             for ch in entry.split(b'\xfe')[0].decode('utf-8', 'ignore'):
-                unicode_map.setdefault(ord(ch), idx)
-            idx += 1
-elif data[:2] == b'\x36\x04':                # PSF1
+                umap.setdefault(ord(ch), idx)
+elif data[:2] == b'\x36\x04':                              # PSF1
     mode, h = data[2], data[3]
     w, size, n = 8, h, 512 if mode & 1 else 256
     glyphs = data[4:4 + n * size]
-    unicode_map = {}
     if mode & 2:
         table = data[4 + n * size:]
-        idx, i = 0, 0
+        idx = i = 0
         while idx < n and i + 1 < len(table):
             v = struct.unpack_from('<H', table, i)[0]; i += 2
             if v == 0xFFFF: idx += 1
-            elif v != 0xFFFE: unicode_map.setdefault(v, idx)
+            elif v != 0xFFFE: umap.setdefault(v, idx)
 else:
     sys.exit("bilinmeyen font formati")
 assert w == 8 and h == 16, (w, h)
 
-out = ["/* Otomatik uretildi: tools/psf2c.py (X11 'Fixed' font, kamu mali) */",
-       "#include <stdint.h>",
-       "const uint8_t font8x16[128][16] = {"]
-for c in range(128):
-    g = unicode_map.get(c)
-    rows = glyphs[g * size:(g + 1) * size] if g is not None else bytes(16)
+out = ["/* Otomatik uretildi: tools/psf2c.py (X11 'Fixed' font, kamu mali). Elle duzenlemeyin. */",
+       "#include <font.h>",
+       "",
+       f"const uint8_t font_glyphs[{n}][16] = {{"]
+for g in range(n):
+    rows = glyphs[g * size:(g + 1) * size]
     out.append("    {" + ", ".join(f"0x{b:02x}" for b in rows) + "},")
-out.append("};")
+out += ["};", "", "const struct font_map_entry font_map[] = {"]
+for cp in sorted(umap):
+    out.append(f"    {{0x{cp:04x}, {umap[cp]}}},")
+out += ["};", f"const uint32_t font_map_len = {len(umap)};"]
 print("\n".join(out))

@@ -1,0 +1,77 @@
+#include <interrupts.h>
+#include <gdt.h>
+#include <pic.h>
+#include <panic.h>
+
+struct idt_entry {
+    uint16_t offset_low;
+    uint16_t selector;
+    uint8_t  ist;
+    uint8_t  type_attr;
+    uint16_t offset_mid;
+    uint32_t offset_high;
+    uint32_t zero;
+} __attribute__((packed));
+
+struct idtr { uint16_t limit; uint64_t base; } __attribute__((packed));
+
+static struct idt_entry    idt[256];
+static interrupt_handler_t handlers[256];
+extern uint64_t            isr_stub_table[256];
+
+static void set_gate(uint8_t v, uint64_t handler, uint8_t ist, uint8_t dpl) {
+    idt[v] = (struct idt_entry){
+        .offset_low  = handler & 0xFFFF,
+        .selector    = GDT_KERNEL_CODE,
+        .ist         = ist,
+        .type_attr   = 0x8E | (dpl << 5),   /* mevcut, kesme kapisi */
+        .offset_mid  = (handler >> 16) & 0xFFFF,
+        .offset_high = handler >> 32,
+    };
+}
+
+void idt_init(void) {
+    for (int v = 0; v < 256; v++)
+        set_gate(v, isr_stub_table[v], v == 8 ? 1 : 0, 0);  /* cift hata ayri yiginda */
+    struct idtr idtr = { sizeof idt - 1, (uint64_t)idt };
+    __asm__ volatile ("lidt %0" : : "m"(idtr));
+}
+
+void interrupt_register(uint8_t vector, interrupt_handler_t handler) {
+    handlers[vector] = handler;
+}
+
+void irq_register(uint8_t irq, interrupt_handler_t handler) {
+    interrupt_register(IRQ_BASE + irq, handler);
+    pic_unmask(irq);
+}
+
+static const char *const names[32] = {
+    "Sıfıra bölme", "Hata ayıklama", "Maskelenemez kesme (NMI)", "Kesme noktası",
+    "Taşma", "Sınır aşımı", "Geçersiz komut", "Aygıt yok (FPU)",
+    "Çift hata", "Yardımcı işlemci taşması", "Geçersiz TSS", "Segment yok",
+    "Yığın segment hatası", "Genel koruma hatası", "Sayfa hatası", "Ayrılmış",
+    "x87 kayan nokta hatası", "Hizalama denetimi", "Makine denetimi", "SIMD kayan nokta hatası",
+    "Sanallaştırma hatası", "Kontrol koruma hatası", "Ayrılmış", "Ayrılmış",
+    "Ayrılmış", "Ayrılmış", "Ayrılmış", "Ayrılmış",
+    "Hipervizör enjeksiyonu", "VMM iletişim hatası", "Güvenlik hatası", "Ayrılmış",
+};
+
+const char *exception_name(uint64_t v) {
+    return v < 32 ? names[v] : "Bilinmeyen kesme";
+}
+
+/* interrupts.asm her kesmede buraya gelir. */
+struct regs *isr_dispatch(struct regs *r) {
+    uint64_t v = r->vector;
+
+    if (v >= IRQ_BASE && v < IRQ_BASE + 16) {
+        uint8_t irq = v - IRQ_BASE;
+        if (pic_is_spurious(irq)) return r;
+        pic_eoi(irq);           /* once EOI: isleyici gorev degistirse bile PIC takilmasin */
+    }
+
+    if (handlers[v]) return handlers[v](r);
+    if (v < 32) panic_exception(r);
+    return r;
+}

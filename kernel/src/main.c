@@ -11,17 +11,37 @@
 #include <limine.h>
 #include <serial.h>
 #include <fb.h>
+#include <console.h>
+#include <kprintf.h>
+#include <gdt.h>
+#include <interrupts.h>
+#include <pic.h>
+#include <timer.h>
+#include <keyboard.h>
+#include <pmm.h>
+#include <vmm.h>
+#include <heap.h>
+#include <mm.h>
+#include <panic.h>
+#include <kshell.h>
+#include <cpu.h>
 #include <io.h>
 
-/* ---- Limine'e istekler: ozel bir bolume (section) koyulur ki Limine bulabilsin ---- */
+/* ---- Limine'e istekler: ozel bir bolume konur ki Limine bulabilsin ---- */
 __attribute__((used, section(".limine_requests")))
 static volatile LIMINE_BASE_REVISION(3);
 
 __attribute__((used, section(".limine_requests")))
-static volatile struct limine_framebuffer_request framebuffer_request = {
-    .id = LIMINE_FRAMEBUFFER_REQUEST,
-    .revision = 0,
-};
+static volatile struct limine_framebuffer_request framebuffer_request = { .id = LIMINE_FRAMEBUFFER_REQUEST };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_memmap_request memmap_request = { .id = LIMINE_MEMMAP_REQUEST };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_hhdm_request hhdm_request = { .id = LIMINE_HHDM_REQUEST };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_kernel_address_request kaddr_request = { .id = LIMINE_KERNEL_ADDRESS_REQUEST };
 
 __attribute__((used, section(".limine_requests_start")))
 static volatile LIMINE_REQUESTS_START_MARKER;
@@ -29,46 +49,85 @@ static volatile LIMINE_REQUESTS_START_MARKER;
 __attribute__((used, section(".limine_requests_end")))
 static volatile LIMINE_REQUESTS_END_MARKER;
 
-/* ---- Renk paleti (modern / minimal) ---- */
-#define COL_BG      RGB(0x16, 0x18, 0x1d)
-#define COL_CARD    RGB(0x22, 0x25, 0x2c)
-#define COL_ACCENT  RGB(0x5b, 0x8c, 0xff)
-#define COL_TEXT    RGB(0xec, 0xee, 0xf2)
-#define COL_MUTED   RGB(0x8a, 0x90, 0x9c)
+/* ---- Arayuz ---- */
+#define COL_BG    RGB(0x16, 0x18, 0x1d)
+#define COL_CARD  RGB(0x1f, 0x22, 0x29)
 
-static void draw_centered(uint32_t y, const char *s, uint32_t color, uint32_t scale) {
-    fb_draw_text((fb_width() - fb_text_width(s, scale)) / 2, y, s, color, scale);
+static void draw_desktop(void) {
+    uint32_t w = fb_width(), h = fb_height();
+    fb_fill_rect(0, 0, w, h, COL_BG);
+
+    /* ust cubuk */
+    fb_fill_round_rect(16, 14, 10, 10, 5, CONSOLE_ACCENT);
+    fb_draw_text(36, 11, "PyOs ++", CONSOLE_TEXT, 1);
+    const char *right = "aşama 2 · çekirdek temelleri";
+    fb_draw_text(w - 20 - fb_text_width(right, 1), 11, right, CONSOLE_MUTED, 1);
+
+    /* konsol karti */
+    fb_fill_round_rect(16, 40, w - 32, h - 56, 14, COL_CARD);
+    console_init(36, 58, w - 72, h - 92, COL_CARD);
+}
+
+static void require(const volatile void *response, const char *what) {
+    if (!response) {
+        serial_write("[PyOs++] HATA: Limine cevap vermedi: ");
+        serial_write(what);
+        serial_write("\n");
+        halt_forever();
+    }
 }
 
 void kmain(void) {
     serial_init();
-    serial_write("[PyOs++] Cekirdek basladi.\n");
+    serial_write("\n[PyOs++] Cekirdek basladi.\n");
 
     if (!LIMINE_BASE_REVISION_SUPPORTED) {
         serial_write("[PyOs++] HATA: Limine protokol surumu desteklenmiyor.\n");
         halt_forever();
     }
-    if (framebuffer_request.response == NULL || framebuffer_request.response->framebuffer_count < 1) {
-        serial_write("[PyOs++] HATA: Ekran (framebuffer) bulunamadi.\n");
-        halt_forever();
-    }
+    require(framebuffer_request.response, "ekran");
+    require(memmap_request.response, "bellek haritasi");
+    require(hhdm_request.response, "HHDM");
+    require(kaddr_request.response, "cekirdek adresi");
 
+    hhdm_offset = hhdm_request.response->offset;
     fb_init(framebuffer_request.response->framebuffers[0]);
-    serial_write("[PyOs++] Ekran hazir.\n");
+    draw_desktop();
 
-    /* Arka plan */
-    fb_fill_rect(0, 0, fb_width(), fb_height(), COL_BG);
+    console_set_color(CONSOLE_TEXT);
+    kprintf("PyOs ++ 0.2 başlıyor...\n\n");
 
-    /* Ortada yuvarlak koseli bir kart */
-    uint32_t cw = 560, ch = 240;
-    uint32_t cx = (fb_width() - cw) / 2, cy = (fb_height() - ch) / 2;
-    fb_fill_round_rect(cx, cy, cw, ch, 18, COL_CARD);
-    fb_fill_round_rect(cx + 40, cy + 40, 48, 6, 3, COL_ACCENT);
+    gdt_init();
+    klog(LOG_OK, "GDT ve TSS yüklendi (çekirdek/kullanıcı halkaları)");
 
-    draw_centered(cy + 70,  "Merhaba PyOs ++", COL_TEXT, 3);
-    draw_centered(cy + 150, "Asama 1: cekirdek calisiyor", COL_MUTED, 1);
-    draw_centered(cy + 172, "x86_64  |  Limine  |  C", COL_MUTED, 1);
+    idt_init();
+    klog(LOG_OK, "Kesme tablosu (IDT) yüklendi: 256 vektör");
 
-    serial_write("[PyOs++] Karsilama ekrani cizildi. Sistem bekliyor.\n");
-    halt_forever();
+    pmm_init(memmap_request.response);
+    klog(LOG_OK, "Fiziksel bellek: %lu MiB kullanılabilir",
+         pmm_total_pages() * PAGE_SIZE / (1024 * 1024));
+
+    vmm_init(memmap_request.response, kaddr_request.response);
+    klog(LOG_OK, "Kendi sayfa tablolarımıza geçildi (%lu tablo)", vmm_page_table_count());
+
+    heap_init();
+    void *a = kmalloc(100), *b = kmalloc(5000);
+    kfree(a); kfree(b);
+    klog(LOG_OK, "Çekirdek yığını (kmalloc) hazır");
+
+    pic_init();
+    timer_init();
+    klog(LOG_OK, "Zamanlayıcı: saniyede %d tik", TIMER_HZ);
+
+    keyboard_init();
+    klog(LOG_OK, "PS/2 klavye hazır (Türkçe Q)");
+
+    interrupts_enable();
+    uint64_t t0 = timer_ticks();
+    timer_sleep_ms(20);
+    if (timer_ticks() > t0) klog(LOG_OK, "Kesmeler açık, zamanlayıcı çalışıyor");
+    else                    klog(LOG_ERROR, "Zamanlayıcı kesmesi gelmiyor!");
+
+    serial_write("[PyOs++] Acilis tamamlandi.\n");
+    kshell_run();
 }

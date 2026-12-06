@@ -15,6 +15,6 @@ static inline uint8_t inb(uint16_t port) {
 }
 
 /* Islemciyi kesme gelene kadar uyutur; sonsuz donguyu enerji yakmadan yapar. */
-static inline void halt_forever(void) {
+__attribute__((noreturn)) static inline void halt_forever(void) {
     for (;;) __asm__ volatile ("cli; hlt");
 }

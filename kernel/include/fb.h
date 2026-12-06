@@ -14,6 +14,10 @@ uint32_t fb_height(void);
 void     fb_put_pixel(uint32_t x, uint32_t y, uint32_t color);
 void     fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);
 void     fb_fill_round_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t r, uint32_t color);
-void     fb_draw_char(uint32_t x, uint32_t y, char c, uint32_t color, uint32_t scale);
-void     fb_draw_text(uint32_t x, uint32_t y, const char *s, uint32_t color, uint32_t scale);
-uint32_t fb_text_width(const char *s, uint32_t scale);
+/* Tek karakter: bg == FB_TRANSPARENT ise arka plan boyanmaz. */
+void     fb_draw_glyph(uint32_t x, uint32_t y, uint32_t codepoint, uint32_t fg, uint32_t bg, uint32_t scale);
+/* UTF-8 metin (Turkce karakterler dahil). */
+void     fb_draw_text(uint32_t x, uint32_t y, const char *utf8, uint32_t color, uint32_t scale);
+uint32_t fb_text_width(const char *utf8, uint32_t scale);
+
+#define FB_TRANSPARENT 0xFF000000u
