@@ -26,6 +26,12 @@
 #include <kshell.h>
 #include <cpu.h>
 #include <io.h>
+#include <smp.h>
+#include <acpi.h>
+#include <apic.h>
+#include <sched.h>
+#include <syscall.h>
+#include <modules.h>
 
 /* ---- Limine'e istekler: ozel bir bolume konur ki Limine bulabilsin ---- */
 __attribute__((used, section(".limine_requests")))
@@ -42,6 +48,15 @@ static volatile struct limine_hhdm_request hhdm_request = { .id = LIMINE_HHDM_RE
 
 __attribute__((used, section(".limine_requests")))
 static volatile struct limine_kernel_address_request kaddr_request = { .id = LIMINE_KERNEL_ADDRESS_REQUEST };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_smp_request smp_request = { .id = LIMINE_SMP_REQUEST };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_rsdp_request rsdp_request = { .id = LIMINE_RSDP_REQUEST };
+
+__attribute__((used, section(".limine_requests")))
+static volatile struct limine_module_request module_request = { .id = LIMINE_MODULE_REQUEST };
 
 __attribute__((used, section(".limine_requests_start")))
 static volatile LIMINE_REQUESTS_START_MARKER;
@@ -60,7 +75,7 @@ static void draw_desktop(void) {
     /* ust cubuk */
     fb_fill_round_rect(16, 14, 10, 10, 5, CONSOLE_ACCENT);
     fb_draw_text(36, 11, "PyOs ++", CONSOLE_TEXT, 1);
-    const char *right = "aşama 2 · çekirdek temelleri";
+    const char *right = "aşama 3 · çok çekirdek ve görevler";
     fb_draw_text(w - 20 - fb_text_width(right, 1), 11, right, CONSOLE_MUTED, 1);
 
     /* konsol karti */
@@ -89,45 +104,63 @@ void kmain(void) {
     require(memmap_request.response, "bellek haritasi");
     require(hhdm_request.response, "HHDM");
     require(kaddr_request.response, "cekirdek adresi");
+    require(smp_request.response, "SMP");
+    require(rsdp_request.response, "ACPI RSDP");
 
     hhdm_offset = hhdm_request.response->offset;
     fb_init(framebuffer_request.response->framebuffers[0]);
     draw_desktop();
 
     console_set_color(CONSOLE_TEXT);
-    kprintf("PyOs ++ 0.2 başlıyor...\n\n");
+    kprintf("PyOs ++ 0.3 başlıyor...\n\n");
 
-    gdt_init();
-    klog(LOG_OK, "GDT ve TSS yüklendi (çekirdek/kullanıcı halkaları)");
-
+    /* 1) Bu cekirdegin kimligi (GS), GDT/TSS ve kesme tablosu */
+    smp_init_bsp(smp_request.response->bsp_lapic_id);
+    klog(LOG_OK, "GDT ve TSS yüklendi (çekirdek başına ayrı)");
     idt_init();
+    panic_init();
     klog(LOG_OK, "Kesme tablosu (IDT) yüklendi: 256 vektör");
 
+    /* 2) Bellek */
     pmm_init(memmap_request.response);
     klog(LOG_OK, "Fiziksel bellek: %lu MiB kullanılabilir",
          pmm_total_pages() * PAGE_SIZE / (1024 * 1024));
-
     vmm_init(memmap_request.response, kaddr_request.response);
     klog(LOG_OK, "Kendi sayfa tablolarımıza geçildi (%lu tablo)", vmm_page_table_count());
-
     heap_init();
-    void *a = kmalloc(100), *b = kmalloc(5000);
-    kfree(a); kfree(b);
     klog(LOG_OK, "Çekirdek yığını (kmalloc) hazır");
 
+    /* 3) Kesme denetleyicileri: once eski PIC ile PIT'i calistirip LAPIC
+     *    zamanlayicisini olcuyoruz, sonra APIC'e geciyoruz. */
+    acpi_init((uint64_t)rsdp_request.response->address);
     pic_init();
     timer_init();
-    klog(LOG_OK, "Zamanlayıcı: saniyede %d tik", TIMER_HZ);
+    interrupts_enable();
+    lapic_init();
+    lapic_timer_calibrate();
+    interrupts_disable();
+    ioapic_init();
+    klog(LOG_OK, "APIC hazır: %u IOAPIC, eski PIC kapatıldı", acpi_ioapic_count);
 
     keyboard_init();
     klog(LOG_OK, "PS/2 klavye hazır (Türkçe Q)");
 
-    interrupts_enable();
-    uint64_t t0 = timer_ticks();
-    timer_sleep_ms(20);
-    if (timer_ticks() > t0) klog(LOG_OK, "Kesmeler açık, zamanlayıcı çalışıyor");
-    else                    klog(LOG_ERROR, "Zamanlayıcı kesmesi gelmiyor!");
+    /* 4) Gorevler, sistem cagrilari, programlar */
+    sched_init();
+    syscall_init();
+    modules_init(module_request.response);
+    klog(LOG_OK, "Zamanlayıcı ve sistem çağrıları hazır, %lu program yüklü", module_count());
 
+    /* 5) Saat artik bu cekirdegin LAPIC zamanlayicisindan geliyor. Diger
+     *    cekirdekleri uyandir ve hazir olmalarini bekle. */
+    lapic_timer_start();
+    interrupts_enable();
+    smp_start_aps(smp_request.response);
+    klog(LOG_OK, "%u işlemci çekirdeği çalışıyor", cpu_count());
+
+    thread_create_kernel("kabuk", kshell_main, NULL);
     serial_write("[PyOs++] Acilis tamamlandi.\n");
-    kshell_run();
+
+    /* Bu cekirdek de artik bos goreve donusur; isleri zamanlayici dagitir. */
+    sched_start_cpu();
 }

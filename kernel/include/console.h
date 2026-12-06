@@ -3,6 +3,7 @@
 #pragma once
 #include <stdint.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <fb.h>
 
 /* Konsol renkleri (modern / minimal palet) */
@@ -17,6 +18,8 @@ void     console_init(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t b
 bool     console_ready(void);
 void     console_putc(uint32_t codepoint);      /* tek karakter (\n, \b, \t, \r destekli) */
 void     console_write(const char *utf8);
+void     console_write_n(const char *utf8, size_t len);
+void     console_force_unlock(void);
 void     console_clear(void);
 void     console_set_color(uint32_t fg);
 uint32_t console_get_color(void);

@@ -1,0 +1,74 @@
+/* sched.h - Gorev (thread) zamanlayici.
+ *
+ * Her gorevin kendi cekirdek yigini ve kaydedilmis yazmaclari vardir.
+ * Zamanlayici kesmesi geldiginde mevcut gorevin yazmaclari kaydedilir,
+ * siradaki gorevin yazmaclari yuklenir: islemci artik o gorevi calistirir.
+ * Bu "onleyici" (preemptive) cok gorevlilik: bir gorev sonsuz donguye girse
+ * bile diger gorevler calismaya devam eder.
+ *
+ * Hazir gorevler tek bir ortak kuyrukta bekler; bos kalan her cekirdek
+ * kuyruktan siradakini alir. Boylece isler cekirdeklere kendiliginden dagilir. */
+#pragma once
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+
+#define TIME_SLICE_MS   10
+#define KERNEL_STACK_PAGES 4          /* 16 KiB */
+
+enum thread_state { THREAD_READY, THREAD_RUNNING, THREAD_SLEEPING, THREAD_BLOCKED, THREAD_DEAD };
+
+struct regs;
+struct process;
+
+struct thread {
+    uint64_t          tid;
+    char              name[32];
+    enum thread_state state;
+    struct regs      *regs;            /* kesildigi anda kaydedilen yazmaclar */
+    uint64_t          kstack_phys;     /* cekirdek yigini (0: bos gorev, kendi yigini yok) */
+    uint64_t          kstack_top;
+    struct process   *proc;            /* kullanici sureci (cekirdek gorevi ise NULL) */
+    uint64_t          wake_at;         /* uyuyorsa: uyanma zamani (ms) */
+    uint64_t          cpu_ticks;       /* toplam calisma suresi (ms) */
+    int               last_cpu;
+    bool              idle;
+    bool              on_cpu;          /* bir cekirdekte calisiyor ya da yeni birakildi */
+    struct thread    *next;            /* hazir / uyku kuyrugu baglantisi */
+    struct thread    *all_next;        /* tum gorevler listesi */
+};
+
+/* "gorevler" komutu icin anlik goruntu */
+struct thread_info {
+    uint64_t tid, pid, cpu_ticks;
+    char     name[32];
+    enum thread_state state;
+    int      cpu;
+    bool     idle;
+};
+
+void           sched_init(void);
+__attribute__((noreturn)) void sched_start_cpu(void);   /* bu cekirdek bos goreve donusur */
+bool           sched_can_sleep(void);
+
+struct thread *thread_create_kernel(const char *name, void (*fn)(void *), void *arg);
+struct thread *thread_create_user(struct process *p, const char *name, uint64_t entry, uint64_t user_rsp);
+struct thread *thread_current(void);
+
+void           thread_yield(void);
+void           thread_sleep_ms(uint64_t ms);
+__attribute__((noreturn)) void thread_exit(void);
+
+/* Engelleme: bir olayi beklemek icin. Once thread_prepare_block(), sonra
+ * thread_yield(). Olay olunca baskasi thread_unblock() cagirir. */
+void           thread_prepare_block(void);
+void           thread_unblock(struct thread *t);
+
+/* Kesme isleyicilerinden: */
+struct regs   *sched_tick(struct regs *r);        /* zamanlayici kesmesi */
+struct regs   *schedule(struct regs *r);           /* siradaki goreve gec */
+struct regs   *sched_exit_current(struct regs *r); /* mevcut gorevi oldur ve gec */
+void           sched_after_switch(void);
+
+size_t         sched_snapshot(struct thread_info *out, size_t max);
+const char    *thread_state_name(enum thread_state s);

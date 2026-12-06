@@ -5,6 +5,7 @@
 #include <limine.h>
 #include <string.h>
 #include <panic.h>
+#include <spinlock.h>
 
 #define ADDR_MASK 0x000FFFFFFFFFF000ull
 #define HUGE_SIZE (2ull * 1024 * 1024)
@@ -15,6 +16,7 @@ extern char __kernel_start[], __text_start[], __text_end[];
 extern char __rodata_start[], __rodata_end[], __data_start[], __kernel_end[];
 
 static uint64_t *kernel_pml4;
+static uint64_t  kernel_cr3;
 static uint64_t  table_count;
 static bool      nx_supported;
 
@@ -34,7 +36,10 @@ static uint64_t *alloc_table(void) {
 /* Tablodaki girisin gosterdigi alt tabloyu dondur; yoksa (create ise) olustur. */
 static uint64_t *next_level(uint64_t *table, uint64_t index, bool create, uint64_t flags) {
     if (table[index] & PTE_PRESENT) {
-        if (table[index] & PTE_HUGE) panic("Büyük sayfanın içine küçük sayfa eşlenemez");
+        if (table[index] & PTE_HUGE) {
+            if (!create) return NULL;
+            panic("Büyük sayfanın içine küçük sayfa eşlenemez");
+        }
         if (flags & PTE_USER) table[index] |= PTE_USER;
         return phys_to_virt(table[index] & ADDR_MASK);
     }
@@ -101,7 +106,6 @@ void vmm_init(struct limine_memmap_response *mm, struct limine_kernel_address_re
     uint32_t a, b, c, d;
     cpuid(0x80000001, 0, &a, &b, &c, &d);
     nx_supported = d & (1u << 20);
-    if (nx_supported) wrmsr(0xC0000080, rdmsr(0xC0000080) | (1 << 11));
 
     kernel_pml4 = alloc_table();
 
@@ -126,8 +130,80 @@ void vmm_init(struct limine_memmap_response *mm, struct limine_kernel_address_re
     map_kernel_section(k, __rodata_start, __rodata_end, PTE_NX);             /* sabitler: sadece oku */
     map_kernel_section(k, __data_start,   __kernel_end, PTE_WRITE | PTE_NX); /* degiskenler */
 
-    write_cr3(virt_to_phys_hhdm(kernel_pml4));
+    kernel_cr3 = virt_to_phys_hhdm(kernel_pml4);
+    vmm_load_kernel_space();
+}
+
+void vmm_load_kernel_space(void) {
+    /* NX biti her cekirdekte ayri acilmali; yoksa NX'li sayfalar "gecersiz" sayilir. */
+    if (nx_supported) wrmsr(0xC0000080, rdmsr(0xC0000080) | (1 << 11));
+    write_cr3(kernel_cr3);
 }
 
 uint64_t *vmm_kernel_pml4(void) { return kernel_pml4; }
+uint64_t vmm_kernel_cr3(void) { return kernel_cr3; }
+
+/* ---- MMIO: aygit yazmaclari icin ayrilmis sanal bolge ---- */
+#define MMIO_BASE 0xFFFFFF0000000000ull
+static uint64_t   mmio_next = MMIO_BASE;
+static spinlock_t mmio_lock = SPINLOCK_INIT;
+
+void *vmm_map_mmio(uint64_t phys, uint64_t size) {
+    uint64_t offset = phys & (PAGE_SIZE - 1);
+    uint64_t pages = ALIGN_UP(size + offset, PAGE_SIZE) / PAGE_SIZE;
+    spin_lock_irqsave(&mmio_lock);
+    uint64_t virt = mmio_next;
+    mmio_next += (pages + 1) * PAGE_SIZE;          /* aralarda bir bos sayfa birak */
+    for (uint64_t i = 0; i < pages; i++)
+        vmm_map(kernel_pml4, virt + i * PAGE_SIZE, ALIGN_DOWN(phys, PAGE_SIZE) + i * PAGE_SIZE,
+                PTE_WRITE | PTE_NOCACHE | PTE_NX | PTE_GLOBAL);
+    spin_unlock_irqrestore(&mmio_lock);
+    return (void *)(virt + offset);
+}
+
+/* ---- Kullanici adres alanlari ---- */
+
+uint64_t *vmm_create_user_space(void) {
+    uint64_t *pml4 = alloc_table();
+    for (int i = 256; i < 512; i++) pml4[i] = kernel_pml4[i];   /* cekirdek yarisi ortak */
+    return pml4;
+}
+
+static void free_level(uint64_t *table, int level) {
+    for (int i = 0; i < 512; i++) {
+        if (!(table[i] & PTE_PRESENT)) continue;
+        uint64_t phys = table[i] & ADDR_MASK;
+        if (level > 1) free_level(phys_to_virt(phys), level - 1);
+        else pmm_free_page(phys);                   /* en alt seviye: veri sayfasi */
+    }
+    pmm_free_page(virt_to_phys_hhdm(table));
+    table_count--;
+}
+
+void vmm_destroy_user_space(uint64_t *pml4) {
+    for (int i = 0; i < 256; i++) {                 /* sadece kullanici yarisi */
+        if (pml4[i] & PTE_PRESENT) free_level(phys_to_virt(pml4[i] & ADDR_MASK), 3);
+    }
+    pmm_free_page(virt_to_phys_hhdm(pml4));
+    table_count--;
+}
+
+uint64_t *vmm_get_pte(uint64_t *pml4, uint64_t virt) {
+    uint64_t *pdpt = next_level(pml4, IDX(virt, 39), false, 0); if (!pdpt) return NULL;
+    uint64_t *pd   = next_level(pdpt, IDX(virt, 30), false, 0); if (!pd) return NULL;
+    if (pd[IDX(virt, 21)] & PTE_HUGE) return NULL;
+    uint64_t *pt   = next_level(pd,   IDX(virt, 21), false, 0); if (!pt) return NULL;
+    return &pt[IDX(virt, 12)];
+}
+
+bool vmm_user_range_ok(uint64_t *pml4, uint64_t addr, uint64_t len, bool write) {
+    if (len == 0) return true;
+    if (addr + len < addr || addr + len > USER_SPACE_END) return false;   /* tasma / cekirdek alani */
+    for (uint64_t page = ALIGN_DOWN(addr, PAGE_SIZE); page < addr + len; page += PAGE_SIZE) {
+        uint64_t *pte = vmm_get_pte(pml4, page);
+        if (!pte || !(*pte & PTE_PRESENT) || !(*pte & PTE_USER)) return false;
+        if (write && !(*pte & PTE_WRITE)) return false;
+    }
+    return true;
+}
 uint64_t vmm_page_table_count(void) { return table_count; }

@@ -5,12 +5,21 @@
 #include <cpu.h>
 #include <io.h>
 #include <fb.h>
+#include <apic.h>
+#include <smp.h>
+#include <sched.h>
 
 #define PANIC_BG RGB(0x2a, 0x12, 0x16)
 
+static struct regs *on_halt(struct regs *r) { (void)r; halt_forever(); }
+
+void panic_init(void) { interrupt_register(VEC_HALT, on_halt); }
+
 static void panic_screen(const char *title) {
     interrupts_disable();
+    if (apic_active()) lapic_send_ipi_all_others(VEC_HALT);   /* diger cekirdekleri durdur */
     kprintf_force_unlock();
+    console_force_unlock();
     fb_fill_rect(0, 0, fb_width(), fb_height(), PANIC_BG);
     fb_fill_rect(0, 0, fb_width(), 4, CONSOLE_RED);
     fb_draw_text(48, 40, "PyOs ++ durdu", CONSOLE_TEXT, 2);
@@ -19,6 +28,10 @@ static void panic_screen(const char *title) {
     console_init(48, 120, fb_width() - 96, fb_height() - 160, PANIC_BG);
     console_set_color(CONSOLE_TEXT);
     kprintf("\n*** PANIK: %s ***\n", title);
+    if (apic_active()) {
+        struct thread *t = this_cpu()->current;
+        kprintf("Çekirdek %u, görev: %s\n", this_cpu()->id, t ? t->name : "(yok)");
+    }
 }
 
 __attribute__((noreturn)) static void stop(void) {
@@ -30,7 +43,7 @@ __attribute__((noreturn)) static void stop(void) {
 void panic(const char *fmt, ...) {
     char msg[256];
     va_list ap; va_start(ap, fmt);
-    kvsnprintf(msg, sizeof msg, fmt, ap);
+    vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
     panic_screen(msg);
     stop();
@@ -38,7 +51,7 @@ void panic(const char *fmt, ...) {
 
 void panic_exception(struct regs *r) {
     char title[128];
-    ksnprintf(title, sizeof title, "İşlemci istisnası #%lu: %s", r->vector, exception_name(r->vector));
+    snprintf(title, sizeof title, "İşlemci istisnası #%lu: %s", r->vector, exception_name(r->vector));
     panic_screen(title);
 
     if (r->vector == 14) {             /* sayfa hatasi: neden oldugunu acikla */

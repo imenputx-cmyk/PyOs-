@@ -6,8 +6,19 @@
 bits 64
 section .text
 extern isr_dispatch
+extern isr_after_switch
+
+; Yigin duzeni (isr_common'a girerken):
+;   [rsp+0]  vektor      [rsp+8]  hata kodu
+;   [rsp+16] RIP         [rsp+24] CS        [rsp+32] RFLAGS ...
+; CS'nin en dusuk 2 biti, kesmenin hangi halkadan geldigini soyler (3 = kullanici).
 
 isr_common:
+    ; Kullanici modundan geldiysek GS'yi cekirdeginkiyle degistir (swapgs).
+    test qword [rsp+24], 3
+    jz .from_kernel
+    swapgs
+.from_kernel:
     push rax
     push rbx
     push rcx
@@ -27,6 +38,7 @@ isr_common:
     mov rdi, rsp            ; 1. arguman: struct regs *
     call isr_dispatch
     mov rsp, rax            ; isleyici farkli bir gorevin yazmaclarini dondurebilir
+    call isr_after_switch   ; artik yeni gorevin yigindayiz: eski gorevi kuyruga koy
     pop r15
     pop r14
     pop r13
@@ -42,6 +54,11 @@ isr_common:
     pop rcx
     pop rbx
     pop rax
+    ; Kullanici moduna donuyorsak GS'yi geri degistir.
+    test qword [rsp+24], 3
+    jz .to_kernel
+    swapgs
+.to_kernel:
     add rsp, 16             ; vektor + hata kodu
     iretq
 

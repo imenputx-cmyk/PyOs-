@@ -12,18 +12,24 @@
 #include <io.h>
 #include <utf8.h>
 #include <string.h>
+#include <smp.h>
+#include <sched.h>
+#include <process.h>
+#include <modules.h>
 
 #define LINE_MAX 256
+#define MAX_ARGS 16
 
-static char line[LINE_MAX];
-static char history[LINE_MAX];
+static char   line[LINE_MAX];
+static char   history[LINE_MAX];
 static size_t line_len;
 
 /* ---- Komutlar ---- */
 
-static void cmd_help(void);
+static void cmd_help(int argc, char **argv);
 
-static void cmd_info(void) {
+static void cmd_info(int argc, char **argv) {
+    (void)argc; (void)argv;
     uint32_t r[12];
     char brand[49] = {0};
     cpuid(0x80000002, 0, &r[0], &r[1], &r[2],  &r[3]);
@@ -32,14 +38,16 @@ static void cmd_info(void) {
     memcpy(brand, r, 48);
     const char *b = brand; while (*b == ' ') b++;
 
-    kprintf("İşletim sistemi : PyOs ++ 0.2 (aşama 2)\n");
+    kprintf("İşletim sistemi : PyOs ++ 0.3 (aşama 3)\n");
     kprintf("İşlemci         : %s\n", b);
+    kprintf("Çekirdek sayısı : %u\n", cpu_count());
     kprintf("Ekran           : %ux%u piksel\n", fb_width(), fb_height());
     kprintf("Bellek          : %lu MiB\n", pmm_total_pages() * PAGE_SIZE / (1024 * 1024));
     kprintf("Klavye düzeni   : Türkçe Q\n");
 }
 
-static void cmd_memory(void) {
+static void cmd_memory(int argc, char **argv) {
+    (void)argc; (void)argv;
     uint64_t total = pmm_total_pages(), used = pmm_used_pages();
     kprintf("Fiziksel bellek : %lu / %lu KiB kullanımda (%lu sayfa boş)\n",
             used * 4, total * 4, total - used);
@@ -47,15 +55,116 @@ static void cmd_memory(void) {
     kprintf("Çekirdek yığını : %lu / %lu bayt kullanımda\n", heap_used_bytes(), heap_total_bytes());
 }
 
-static void cmd_uptime(void) {
+static void cmd_uptime(int argc, char **argv) {
+    (void)argc; (void)argv;
     uint64_t ms = timer_ticks();
     kprintf("Açılıştan beri %lu dk %lu sn %lu ms geçti.\n", ms / 60000, (ms / 1000) % 60, ms % 1000);
 }
 
-static void cmd_memtest(void) {
+static void cmd_cpus(int argc, char **argv) {
+    (void)argc; (void)argv;
+    kprintf("Çekirdek  APIC  Doluluk  Şu anki görev\n");
+    for (uint32_t i = 0; i < cpu_count(); i++) {
+        struct cpu *c = cpu_get(i);
+        uint64_t busy = c->ticks ? 100 - c->idle_ticks * 100 / c->ticks : 0;
+        struct thread *t = c->current;
+        kprintf("   %-6u %-5u  %%%-6lu %s%s\n", c->id, c->lapic_id, busy,
+                t ? t->name : "-", i == 0 ? "  (açılış çekirdeği)" : "");
+    }
+}
+
+static void cmd_threads(int argc, char **argv) {
+    (void)argc; (void)argv;
+    static struct thread_info info[128];
+    size_t n = sched_snapshot(info, 128);
+    kprintf("  TID  Süreç  Çekirdek  Durum       Süre(ms)  Ad\n");
+    size_t idle = 0;
+    for (size_t i = n; i-- > 0; ) {       /* en eskiden en yeniye */
+        struct thread_info *t = &info[i];
+        if (t->idle) { idle++; continue; }
+        char pid[8] = "-", cpu[8] = "-";
+        if (t->pid) snprintf(pid, sizeof pid, "%lu", t->pid);
+        if (t->cpu >= 0) snprintf(cpu, sizeof cpu, "%d", t->cpu);
+        const char *state = thread_state_name(t->state);
+        kprintf("  %-4lu %-6s %-9s %s", t->tid, pid, cpu, state);
+        for (size_t k = utf8_length(state); k < 12; k++) kprintf(" ");
+        kprintf("%-9lu %s\n", t->cpu_ticks, t->name);
+    }
+    console_set_color(CONSOLE_MUTED);
+    kprintf("  (+ her çekirdekte bir 'boşta' görevi: %lu adet)\n", idle);
+    console_set_color(CONSOLE_TEXT);
+}
+
+static void cmd_programs(int argc, char **argv) {
+    (void)argc; (void)argv;
+    if (!module_count()) { kprintf("Yüklü program yok.\n"); return; }
+    kprintf("Çalıştırılabilir programlar:\n");
+    for (size_t i = 0; i < module_count(); i++) {
+        const struct module *m = module_get(i);
+        console_set_color(CONSOLE_ACCENT);
+        kprintf("  %-12s", m->name);
+        console_set_color(CONSOLE_MUTED);
+        kprintf(" %lu bayt\n", m->size);
+        console_set_color(CONSOLE_TEXT);
+    }
+    kprintf("Örnek: çalıştır merhaba   (aynı anda birkaç tane: çalıştır hesap hesap merhaba)\n");
+}
+
+static void cmd_run(int argc, char **argv) {
+    if (argc < 2) { kprintf("Kullanım: çalıştır <program> [program...]\n"); return; }
+    uint64_t pids[MAX_ARGS];
+    int started = 0;
+    for (int i = 1; i < argc; i++) {
+        const struct module *m = module_find(argv[i]);
+        if (!m) { klog(LOG_ERROR, "'%s' adında program yok ('programlar' yazın)", argv[i]); continue; }
+        const char *err = NULL;
+        struct process *p = process_spawn(m->name, m->data, m->size, &err);
+        if (!p) { klog(LOG_ERROR, "%s başlatılamadı: %s", m->name, err); continue; }
+        pids[started++] = p->pid;
+    }
+    /* Kabuk gibi: hepsi bitene kadar bekle */
+    for (int i = 0; i < started; i++)
+        while (process_alive(pids[i])) thread_sleep_ms(20);
+}
+
+/* test-görev: cekirdek sayisinin iki kati hesaplama gorevi baslatir. Her gorev
+ * hangi cekirdeklerde calistigini kaydeder: zamanlayici onlari dagitip tasir. */
+static volatile int tasks_left;
+
+static void busy_task(void *arg) {
+    uint64_t id = (uint64_t)arg, rounds = 0, seen = 0;
+    uint64_t end = timer_ticks() + 400;
+    while (timer_ticks() < end) {
+        for (volatile int k = 0; k < 1000; k++) { }
+        rounds++;
+        seen |= 1ull << this_cpu()->id;
+    }
+    char cpus[64] = "", *p = cpus;
+    for (uint32_t c = 0; c < cpu_count(); c++)
+        if (seen & (1ull << c)) p += snprintf(p, cpus + sizeof cpus - p, "%s%u", p == cpus ? "" : ",", c);
+    kprintf("  görev %lu: %lu tur, çalıştığı çekirdekler: %s\n", id, rounds, cpus);
+    __atomic_sub_fetch(&tasks_left, 1, __ATOMIC_SEQ_CST);
+}
+
+static void cmd_tasktest(int argc, char **argv) {
+    (void)argc; (void)argv;
+    int n = (int)cpu_count() * 2;
+    kprintf("%d hesaplama görevi %u çekirdeğe dağıtılıyor (her biri 400 ms)...\n", n, cpu_count());
+    tasks_left = n;
+    for (int i = 0; i < n; i++) {
+        char name[32];
+        snprintf(name, sizeof name, "hesap-%d", i + 1);
+        thread_create_kernel(name, busy_task, (void *)(uint64_t)(i + 1));
+    }
+    while (tasks_left > 0) thread_sleep_ms(20);
+    klog(LOG_OK, "Tüm görevler bitti.");
+}
+
+static void cmd_memtest(int argc, char **argv) {
+    (void)argc; (void)argv;
     kprintf("1000 blok ayrılıp serbest bırakılıyor...\n");
     size_t before = heap_used_bytes();
-    void *blocks[1000];
+    static void *blocks[1000];
     for (int i = 0; i < 1000; i++) {
         blocks[i] = kmalloc(16 + (i * 37) % 2000);
         if (!blocks[i]) { klog(LOG_ERROR, "kmalloc %d. blokta başarısız", i); return; }
@@ -64,10 +173,12 @@ static void cmd_memtest(void) {
     for (int i = 0; i < 1000; i += 2) kfree(blocks[i]);   /* once ciftler, */
     for (int i = 1; i < 1000; i += 2) kfree(blocks[i]);   /* sonra tekler  */
     if (heap_used_bytes() == before) klog(LOG_OK, "Yığın testi geçti, sızıntı yok.");
-    else klog(LOG_ERROR, "Sızıntı: %lu bayt geri dönmedi", heap_used_bytes() - before);
+    else klog(LOG_WARN, "Yığın kullanımı değişti: %lu -> %lu bayt (başka görevler de ayırıyor olabilir)",
+              before, heap_used_bytes());
 }
 
-static void cmd_divide(void) {
+static void cmd_divide(int argc, char **argv) {
+    (void)argc; (void)argv;
     kprintf("Sıfıra bölünüyor...\n");
     /* Derleyici "x / 0"i bazen bolme komutu olmadan hesaplar; bu yuzden
      * bolmeyi dogrudan islemci komutuyla (div) yaptiriyoruz. */
@@ -76,12 +187,14 @@ static void cmd_divide(void) {
     kprintf("%lu\n", result);
 }
 
-static void cmd_pagefault(void) {
+static void cmd_pagefault(int argc, char **argv) {
+    (void)argc; (void)argv;
     kprintf("Eşlenmemiş adrese yazılıyor...\n");
     *(volatile uint64_t *)0x0000123400000000ull = 42;
 }
 
-static void cmd_reboot(void) {
+static void cmd_reboot(int argc, char **argv) {
+    (void)argc; (void)argv;
     kprintf("Yeniden başlatılıyor...\n");
     timer_sleep_ms(300);
     while (inb(0x64) & 2) { }
@@ -89,24 +202,30 @@ static void cmd_reboot(void) {
     halt_forever();
 }
 
-static void cmd_clear(void) { console_clear(); }
+static void cmd_clear(int argc, char **argv) { (void)argc; (void)argv; console_clear(); }
 
-struct command { const char *name; const char *help; void (*fn)(void); };
+struct command { const char *name; const char *help; void (*fn)(int, char **); };
 
 static const struct command commands[] = {
-    { "yardım",          "Bu listeyi gösterir",                       cmd_help },
-    { "bilgi",           "Sistem bilgisi",                             cmd_info },
-    { "bellek",          "Bellek kullanımı",                           cmd_memory },
-    { "süre",            "Açılıştan beri geçen süre",                  cmd_uptime },
-    { "temizle",         "Ekranı temizler (Ctrl+L)",                   cmd_clear },
-    { "test-bellek",     "kmalloc/kfree testi",                        cmd_memtest },
-    { "test-bölme",      "Sıfıra bölme hatası oluşturur",              cmd_divide },
-    { "test-sayfa",      "Sayfa hatası oluşturur",                     cmd_pagefault },
-    { "yeniden-başlat",  "Bilgisayarı yeniden başlatır",               cmd_reboot },
+    { "yardım",          "Bu listeyi gösterir",                        cmd_help },
+    { "bilgi",           "Sistem bilgisi",                              cmd_info },
+    { "bellek",          "Bellek kullanımı",                            cmd_memory },
+    { "süre",            "Açılıştan beri geçen süre",                   cmd_uptime },
+    { "çekirdekler",     "İşlemci çekirdekleri ve doluluk",             cmd_cpus },
+    { "görevler",        "Çalışan görevler",                            cmd_threads },
+    { "programlar",      "Çalıştırılabilir kullanıcı programları",      cmd_programs },
+    { "çalıştır",        "Program çalıştırır: çalıştır <ad> [ad...]",   cmd_run },
+    { "temizle",         "Ekranı temizler (Ctrl+L)",                    cmd_clear },
+    { "test-görev",      "Görevleri tüm çekirdeklere dağıtır",          cmd_tasktest },
+    { "test-bellek",     "kmalloc/kfree testi",                         cmd_memtest },
+    { "test-bölme",      "Çekirdekte sıfıra bölme hatası",              cmd_divide },
+    { "test-sayfa",      "Çekirdekte sayfa hatası",                     cmd_pagefault },
+    { "yeniden-başlat",  "Bilgisayarı yeniden başlatır",                cmd_reboot },
 };
 #define COMMAND_COUNT (sizeof commands / sizeof commands[0])
 
-static void cmd_help(void) {
+static void cmd_help(int argc, char **argv) {
+    (void)argc; (void)argv;
     kprintf("Komutlar:\n");
     for (size_t i = 0; i < COMMAND_COUNT; i++) {
         console_set_color(CONSOLE_ACCENT);
@@ -134,18 +253,25 @@ static void erase_line(void) {
 }
 
 static void execute(void) {
-    char *cmd = line;
-    while (*cmd == ' ') cmd++;
-    size_t n = strlen(cmd);
-    while (n && cmd[n - 1] == ' ') cmd[--n] = '\0';
-    if (!*cmd) return;
+    strncpy_safe(history, line, sizeof history);
 
-    strncpy_safe(history, cmd, sizeof history);
+    /* Satiri bosluklardan bolerek argumanlara ayir. */
+    char *argv[MAX_ARGS];
+    int argc = 0;
+    for (char *p = line; *p; ) {
+        while (*p == ' ') *p++ = '\0';
+        if (!*p) break;
+        if (argc == MAX_ARGS) { klog(LOG_ERROR, "En fazla %d kelimelik komut yazılabilir", MAX_ARGS); return; }
+        argv[argc++] = p;
+        while (*p && *p != ' ') p++;
+    }
+    if (!argc) return;
+
     for (size_t i = 0; i < COMMAND_COUNT; i++) {
-        if (strcmp(cmd, commands[i].name) == 0) { commands[i].fn(); return; }
+        if (strcmp(argv[0], commands[i].name) == 0) { commands[i].fn(argc, argv); return; }
     }
     console_set_color(CONSOLE_RED);
-    kprintf("Bilinmeyen komut: %s", cmd);
+    kprintf("Bilinmeyen komut: %s", argv[0]);
     console_set_color(CONSOLE_MUTED);
     kprintf("  ('yardım' yazın)\n");
     console_set_color(CONSOLE_TEXT);
@@ -191,7 +317,8 @@ static void handle_key(struct key_event *ev) {
     console_putc(ev->key);
 }
 
-void kshell_run(void) {
+void kshell_main(void *arg) {
+    (void)arg;
     console_set_color(CONSOLE_MUTED);
     kprintf("\nÇekirdek kabuğu hazır. Komutları görmek için 'yardım' yazın.\n\n");
     console_set_cursor_visible(true);
@@ -199,7 +326,7 @@ void kshell_run(void) {
 
     for (;;) {
         struct key_event ev;
-        while (keyboard_read(&ev)) handle_key(&ev);
-        cpu_wait();                    /* bir sonraki kesmeye kadar uyu */
+        keyboard_wait(&ev);            /* tus gelene kadar uyu: islemciyi bosuna mesgul etme */
+        handle_key(&ev);
     }
 }

@@ -2,6 +2,7 @@
 #include <interrupts.h>
 #include <spinlock.h>
 #include <io.h>
+#include <sched.h>
 
 /* Klavye her tusa basildiginda/birakildiginda "tarama kodu" (scancode) gonderir.
  * Bu tablolar tarama kodunu Turkce Q klavyedeki karaktere cevirir. */
@@ -42,16 +43,38 @@ static const uint32_t map_extended[128] = {
 };
 
 /* ---- Olay kuyrugu: kesme isleyicisi yazar, cekirdek okur ---- */
-#define QUEUE_SIZE 128
+#define QUEUE_SIZE 1024              /* ~500 tus: kullanici onceden yazabilsin */
 static struct key_event queue[QUEUE_SIZE];
 static uint32_t q_head, q_tail;
 static spinlock_t q_lock = SPINLOCK_INIT;
+static struct thread *waiter;                 /* tus bekleyen gorev */
 
 static void push(struct key_event ev) {
     spin_lock(&q_lock);                       /* kesme icindeyiz: kesmeler zaten kapali */
     uint32_t next = (q_head + 1) % QUEUE_SIZE;
     if (next != q_tail) { queue[q_head] = ev; q_head = next; }   /* doluysa tusu at */
+    struct thread *w = waiter;
+    waiter = NULL;
     spin_unlock(&q_lock);
+    if (w) thread_unblock(w);                 /* bekleyeni uyandir */
+}
+
+void keyboard_wait(struct key_event *ev) {
+    for (;;) {
+        spin_lock_irqsave(&q_lock);
+        if (q_tail != q_head) {
+            *ev = queue[q_tail];
+            q_tail = (q_tail + 1) % QUEUE_SIZE;
+            spin_unlock_irqrestore(&q_lock);
+            return;
+        }
+        /* Kuyruk bos: kendimizi "bekliyor" yapip siramizi birakiyoruz. Kilit
+         * tutulurken isaretledigimiz icin araya giren tus kaybolmaz. */
+        waiter = thread_current();
+        thread_prepare_block();
+        spin_unlock_irqrestore(&q_lock);
+        thread_yield();
+    }
 }
 
 bool keyboard_read(struct key_event *ev) {

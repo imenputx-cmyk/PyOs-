@@ -30,3 +30,4 @@ struct key_event {
 
 void keyboard_init(void);
 bool keyboard_read(struct key_event *ev);   /* olay yoksa false */
+void keyboard_wait(struct key_event *ev);   /* tus gelene kadar gorevi uyutur */

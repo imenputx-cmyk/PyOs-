@@ -30,7 +30,8 @@ def main():
     ap.add_argument('iso'); ap.add_argument('screenshot')
     ap.add_argument('--type', default='', help='yazilacak metin (\\n = Enter)')
     ap.add_argument('--wait', default='Acilis tamamlandi', help='seri portta beklenecek metin')
-    ap.add_argument('--smp', default='2')
+    ap.add_argument('--smp', default='4')
+    ap.add_argument('--settle', type=float, default=1.0, help='yazdiktan sonra beklenecek saniye')
     args = ap.parse_args()
 
     tmp = tempfile.mkdtemp()
@@ -48,7 +49,7 @@ def main():
         text = args.type.encode().decode('unicode_escape').encode('latin-1').decode('utf-8')
         for ch in text:
             s.sendall(f"sendkey {key_for(ch)}\n".encode()); time.sleep(0.04)
-        time.sleep(0.8)
+        time.sleep(args.settle)
         ppm = os.path.join(tmp, 'screen.ppm')
         s.sendall(f"screendump {ppm}\n".encode()); time.sleep(1.0)
         try:

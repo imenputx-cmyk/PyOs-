@@ -16,9 +16,16 @@ struct regs {
 /* Isleyici yazmaclari degistirip baska bir yere donebilir (gorev degisimi icin). */
 typedef struct regs *(*interrupt_handler_t)(struct regs *r);
 
-#define IRQ_BASE 32           /* donanim kesmeleri 32. vektorden baslar */
+/* Kesme vektorleri */
+#define IRQ_BASE     32       /* eski ISA donanim kesmeleri: 32 + IRQ numarasi */
+#define VEC_TIMER    0x40     /* her cekirdegin LAPIC zamanlayicisi */
+#define VEC_SYSCALL  0x80     /* kullanici programlarinin sistem cagrisi (int 0x80) */
+#define VEC_YIELD    0x81     /* cekirdek icinden "sirami birakiyorum" */
+#define VEC_HALT     0xFE     /* panik: diger cekirdekleri durdur */
+#define VEC_SPURIOUS 0xFF     /* LAPIC'in "sahte" kesmesi */
 
 void idt_init(void);
+void idt_load(void);          /* diger cekirdekler icin: hazir tabloyu yukle */
 void interrupt_register(uint8_t vector, interrupt_handler_t handler);
 void irq_register(uint8_t irq, interrupt_handler_t handler);   /* PIC hattini da acar */
 const char *exception_name(uint64_t vector);

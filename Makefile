@@ -16,19 +16,25 @@ CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra \
            -ffreestanding -fno-stack-protector -fno-stack-check \
            -fno-pic -fno-pie -fno-lto -m64 -march=x86-64 \
            -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mno-red-zone \
-           -mcmodel=kernel -MMD -MP -Ikernel/include -Ilimine
+           -mcmodel=kernel -MMD -MP -Ikernel/include -Icommon/include -Ilimine
 LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld
 
 C_SRCS   := $(shell find kernel/src -name '*.c')
+COMMON_SRCS := $(shell find common/src -name '*.c')
 ASM_SRCS := $(shell find kernel/src -name '*.asm')
 OBJS     := $(patsubst kernel/src/%.c,$(BUILD)/obj/%.o,$(C_SRCS)) \
-            $(patsubst kernel/src/%.asm,$(BUILD)/obj/%.asm.o,$(ASM_SRCS))
+            $(patsubst kernel/src/%.asm,$(BUILD)/obj/%.asm.o,$(ASM_SRCS)) \
+            $(patsubst common/src/%.c,$(BUILD)/obj/common/%.o,$(COMMON_SRCS))
 
 .PHONY: all run run-uefi test clean
 
 all: $(ISO)
 
 $(BUILD)/obj/%.o: kernel/src/%.c limine/limine
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/obj/common/%.o: common/src/%.c limine/limine
 	@mkdir -p $(dir $@)
 	$(CC) $(CFLAGS) -c $< -o $@
 
@@ -41,16 +47,52 @@ $(BUILD)/obj/%.asm.o: kernel/src/%.asm
 $(KERNEL): $(OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
+# ---- Kullanici programlari (userspace/programs/*.c -> build/bin/<ad>) ----
+USER_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-stack-protector \
+                -fno-pic -fno-pie -m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
+                -MMD -MP -Iuserspace/include -Icommon/include
+USER_LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T userspace/user.ld
+USER_LIB_OBJS := $(BUILD)/user/lib/crt0.o $(BUILD)/user/lib/pyos.o \
+                 $(patsubst common/src/%.c,$(BUILD)/user/common/%.o,$(COMMON_SRCS))
+PROGRAMS     := $(patsubst userspace/programs/%.c,$(BUILD)/bin/%,$(wildcard userspace/programs/*.c))
+
+$(BUILD)/user/lib/crt0.o: userspace/lib/crt0.asm
+	@mkdir -p $(dir $@)
+	$(AS) -f elf64 $< -o $@
+
+$(BUILD)/user/lib/%.o: userspace/lib/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/common/%.o: common/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/programs/%.o: userspace/programs/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/bin/%: $(BUILD)/user/programs/%.o $(USER_LIB_OBJS) userspace/user.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $< $(USER_LIB_OBJS) -o $@
+
+-include $(wildcard $(BUILD)/user/*/*.d)
+
 # Limine bootloader'i ilk derlemede otomatik indirilir
 limine/limine:
 	git clone --depth=1 --branch=v8.x-binary https://github.com/limine-bootloader/limine.git limine
 	$(MAKE) -C limine
 
-$(ISO): $(KERNEL) limine.conf limine/limine
+$(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 	rm -rf $(BUILD)/iso
-	mkdir -p $(BUILD)/iso/boot/limine $(BUILD)/iso/EFI/BOOT
+	mkdir -p $(BUILD)/iso/boot/limine $(BUILD)/iso/boot/bin $(BUILD)/iso/EFI/BOOT
 	cp $(KERNEL) $(BUILD)/iso/boot/kernel.elf
-	cp limine.conf limine/limine-bios.sys limine/limine-bios-cd.bin \
+	cp $(PROGRAMS) $(BUILD)/iso/boot/bin/
+	# Her program Limine'a "modul" olarak eklenir; cekirdek onlari bellekte bulur.
+	cp limine.conf $(BUILD)/iso/boot/limine/limine.conf
+	for p in $(notdir $(PROGRAMS)); do \
+	    printf '    module_path: boot():/boot/bin/%s\n' $$p >> $(BUILD)/iso/boot/limine/limine.conf; done
+	cp limine/limine-bios.sys limine/limine-bios-cd.bin \
 	   limine/limine-uefi-cd.bin $(BUILD)/iso/boot/limine/
 	cp limine/BOOTX64.EFI $(BUILD)/iso/EFI/BOOT/
 	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin \
@@ -61,7 +103,7 @@ $(ISO): $(KERNEL) limine.conf limine/limine
 	./limine/limine bios-install $@ 2>/dev/null
 
 run: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -smp 2 -cdrom $(ISO) -serial stdio
+	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio
 
 clean:
 	rm -rf $(BUILD)
@@ -69,10 +111,12 @@ clean:
 # UEFI ile calistir (gercek bilgisayarlarin cogu boyle acilir). Gerekli: apt install ovmf
 OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 run-uefi: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -smp 2 -cdrom $(ISO) -serial stdio \
+	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio \
 	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF)
 
 # Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
 test: $(ISO)
-	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --type "bilgi\ntest-bellek\n" | grep -q "Yığın testi geçti" \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap\n" > $(BUILD)/test.log; \
+	grep -q "Yığın testi geçti" $(BUILD)/test.log && grep -q "hoşça kal" $(BUILD)/test.log \
+	    && grep -q "asal bulundu" $(BUILD)/test.log \
 	    && echo "TEST BASARILI ($(BUILD)/test.png)" || (echo "TEST BASARISIZ"; exit 1)

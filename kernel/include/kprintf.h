@@ -4,13 +4,13 @@
 #pragma once
 #include <stdarg.h>
 #include <stddef.h>
+#include <format.h>
 
 enum log_level { LOG_INFO, LOG_OK, LOG_WARN, LOG_ERROR };
 
 void kprintf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void kvprintf(const char *fmt, va_list ap);
-int  ksnprintf(char *buf, size_t size, const char *fmt, ...) __attribute__((format(printf, 3, 4)));
-int  kvsnprintf(char *buf, size_t size, const char *fmt, va_list ap);
+void kwrite(const char *buf, size_t len);   /* ham metin (kullanici programlarinin ciktisi) */
 
 /* "[ TAMAM ] mesaj" gibi renkli, etiketli bir satir yazar. */
 void klog(enum log_level level, const char *fmt, ...) __attribute__((format(printf, 2, 3)));

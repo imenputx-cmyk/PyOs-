@@ -2,6 +2,10 @@
 #include <gdt.h>
 #include <pic.h>
 #include <panic.h>
+#include <apic.h>
+#include <smp.h>
+#include <sched.h>
+#include <process.h>
 
 struct idt_entry {
     uint16_t offset_low;
@@ -33,6 +37,11 @@ static void set_gate(uint8_t v, uint64_t handler, uint8_t ist, uint8_t dpl) {
 void idt_init(void) {
     for (int v = 0; v < 256; v++)
         set_gate(v, isr_stub_table[v], v == 8 ? 1 : 0, 0);  /* cift hata ayri yiginda */
+    set_gate(VEC_SYSCALL, isr_stub_table[VEC_SYSCALL], 0, 3);  /* kullanici programi cagirabilir */
+    idt_load();
+}
+
+void idt_load(void) {
     struct idtr idtr = { sizeof idt - 1, (uint64_t)idt };
     __asm__ volatile ("lidt %0" : : "m"(idtr));
 }
@@ -43,7 +52,8 @@ void interrupt_register(uint8_t vector, interrupt_handler_t handler) {
 
 void irq_register(uint8_t irq, interrupt_handler_t handler) {
     interrupt_register(IRQ_BASE + irq, handler);
-    pic_unmask(irq);
+    if (apic_active()) ioapic_route_irq(irq, IRQ_BASE + irq, cpu_get(0)->lapic_id);
+    else pic_unmask(irq);
 }
 
 static const char *const names[32] = {
@@ -61,17 +71,28 @@ const char *exception_name(uint64_t v) {
     return v < 32 ? names[v] : "Bilinmeyen kesme";
 }
 
+/* interrupts.asm, gorev degisiminden sonra (yeni gorevin yiginindayken) bunu cagirir. */
+void isr_after_switch(void) {
+    sched_after_switch();
+}
+
 /* interrupts.asm her kesmede buraya gelir. */
 struct regs *isr_dispatch(struct regs *r) {
     uint64_t v = r->vector;
 
-    if (v >= IRQ_BASE && v < IRQ_BASE + 16) {
+    /* Once "kesmeyi aldim" (EOI) de: isleyici gorev degistirse bile denetleyici takilmasin. */
+    if (v >= IRQ_BASE && v < IRQ_BASE + 16 && !apic_active()) {
         uint8_t irq = v - IRQ_BASE;
         if (pic_is_spurious(irq)) return r;
-        pic_eoi(irq);           /* once EOI: isleyici gorev degistirse bile PIC takilmasin */
+        pic_eoi(irq);
+    } else if (v >= 32 && v != VEC_SYSCALL && v != VEC_YIELD && v != VEC_SPURIOUS) {
+        lapic_eoi();
     }
 
     if (handlers[v]) return handlers[v](r);
-    if (v < 32) panic_exception(r);
+    if (v < 32) {
+        if (r->cs & 3) return process_fault(r);   /* kullanici programi hata yapti: sadece onu kapat */
+        panic_exception(r);
+    }
     return r;
 }
