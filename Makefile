@@ -1,0 +1,58 @@
+# PyOs ++ derleme dosyasi
+#   make        -> cekirdegi ve ISO kalibini derler
+#   make run    -> QEMU'da calistirir
+#   make clean  -> derleme ciktilarini siler
+
+CC      := gcc
+LD      := ld
+BUILD   := build
+ISO     := $(BUILD)/pyos.iso
+KERNEL  := $(BUILD)/kernel.elf
+
+# Cekirdek icin derleyici ayarlari: isletim sistemi olmayan ("freestanding")
+# bir ortam icin derliyoruz; standart kutuphane, kayan nokta ve SSE yok.
+CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra \
+           -ffreestanding -fno-stack-protector -fno-stack-check \
+           -fno-pic -fno-pie -fno-lto -m64 -march=x86-64 \
+           -mno-80387 -mno-mmx -mno-sse -mno-sse2 -mno-red-zone \
+           -mcmodel=kernel -Ikernel/include -Ilimine
+LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T kernel/linker.ld
+
+SRCS    := $(wildcard kernel/src/*.c)
+OBJS    := $(patsubst kernel/src/%.c,$(BUILD)/obj/%.o,$(SRCS))
+
+.PHONY: all run clean
+
+all: $(ISO)
+
+$(BUILD)/obj/%.o: kernel/src/%.c limine/limine
+	@mkdir -p $(dir $@)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(KERNEL): $(OBJS) kernel/linker.ld
+	$(LD) $(LDFLAGS) $(OBJS) -o $@
+
+# Limine bootloader'i ilk derlemede otomatik indirilir
+limine/limine:
+	git clone --depth=1 --branch=v8.x-binary https://github.com/limine-bootloader/limine.git limine
+	$(MAKE) -C limine
+
+$(ISO): $(KERNEL) limine.conf limine/limine
+	rm -rf $(BUILD)/iso
+	mkdir -p $(BUILD)/iso/boot/limine $(BUILD)/iso/EFI/BOOT
+	cp $(KERNEL) $(BUILD)/iso/boot/kernel.elf
+	cp limine.conf limine/limine-bios.sys limine/limine-bios-cd.bin \
+	   limine/limine-uefi-cd.bin $(BUILD)/iso/boot/limine/
+	cp limine/BOOTX64.EFI $(BUILD)/iso/EFI/BOOT/
+	xorriso -as mkisofs -R -r -J -b boot/limine/limine-bios-cd.bin \
+	    -no-emul-boot -boot-load-size 4 -boot-info-table -hfsplus \
+	    -apm-block-size 2048 --efi-boot boot/limine/limine-uefi-cd.bin \
+	    -efi-boot-part --efi-boot-image --protective-msdos-label \
+	    $(BUILD)/iso -o $@ 2>/dev/null
+	./limine/limine bios-install $@ 2>/dev/null
+
+run: $(ISO)
+	qemu-system-x86_64 -M q35 -m 256M -smp 2 -cdrom $(ISO) -serial stdio
+
+clean:
+	rm -rf $(BUILD)
