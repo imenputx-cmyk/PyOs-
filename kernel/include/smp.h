@@ -24,6 +24,9 @@ struct cpu {
     uint64_t       ticks;          /* bu cekirdegin zamanlayici kesmesi sayisi */
     uint64_t       idle_ticks;     /* bunlarin kaci bos geciyor */
     volatile bool  online;
+    uint64_t       kicks_sent;     /* bu cekirdege gonderilen "is var" uyandirmalari */
+    uint64_t       kicks_got;      /* bunlardan kaci bos gorevdeyken geldi */
+    bool           handoff_pending; /* dogrudan devirle kuyruk basina gorev koyduk, henuz gecmedik */
     uint64_t       gdt[GDT_ENTRIES] __attribute__((aligned(16)));
     struct tss     tss __attribute__((aligned(16)));
 };

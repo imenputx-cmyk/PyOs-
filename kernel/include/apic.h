@@ -14,6 +14,7 @@ uint32_t lapic_id(void);
 void     lapic_timer_calibrate(void);           /* PIT ile olcer (sadece BSP) */
 void     lapic_timer_start(void);               /* periyodik, TIMER_HZ */
 void     lapic_send_ipi_all_others(uint8_t vector);
+void     lapic_send_ipi(uint32_t dest_lapic_id, uint8_t vector);
 
 void     ioapic_init(void);
 void     ioapic_route_irq(uint8_t isa_irq, uint8_t vector, uint32_t dest_lapic_id);

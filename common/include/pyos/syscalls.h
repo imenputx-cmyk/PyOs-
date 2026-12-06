@@ -1,21 +1,43 @@
 /* pyos/syscalls.h - Sistem cagrisi numaralari (cekirdek ve programlar ortak kullanir).
  *
  * Kullanici programi cekirdekten bir sey istemek icin:
- *   rax = cagri numarasi, rdi/rsi/rdx/r10/r8/r9 = argumanlar
+ *   rax = cagri numarasi, rdi/rsi/rdx = argumanlar
  *   int 0x80
  *   sonuc rax'ta doner (negatif = hata kodu)
  * 5. asamada bunlarin uzerine POSIX uyumlu bir C kutuphanesi kuracagiz. */
 #pragma once
 
-#define SYS_EXIT       0   /* exit(kod)                       */
-#define SYS_WRITE      1   /* write(fd, tampon, uzunluk)      */
-#define SYS_YIELD      2   /* sirani birak                    */
-#define SYS_SLEEP_MS   3   /* sleep_ms(ms)                    */
-#define SYS_GETPID     4   /* surec numarasi                  */
-#define SYS_UPTIME_MS  5   /* acilistan beri gecen ms         */
-#define SYS_CPU_ID     6   /* su an hangi cekirdekte calisiyor */
+#define SYS_EXIT          0   /* exit(kod)                                  */
+#define SYS_WRITE         1   /* write(fd, tampon, uzunluk) - hata ayiklama konsolu */
+#define SYS_YIELD         2   /* sirani birak                               */
+#define SYS_SLEEP_MS      3   /* sleep_ms(ms)                               */
+#define SYS_GETPID        4   /* surec numarasi                             */
+#define SYS_UPTIME_MS     5   /* acilistan beri gecen ms                    */
+#define SYS_CPU_ID        6   /* su an hangi cekirdekte calisiyor           */
+
+/* ---- 4. asama: mesajlasma (IPC) ve kullanici alani suruculeri ---- */
+#define SYS_PORT_CREATE  10   /* yeni port -> tutamak (alma hakki)          */
+#define SYS_PORT_SEND    11   /* (tutamak, mesaj*, bayraklar)               */
+#define SYS_PORT_RECV    12   /* (tutamak, mesaj*, bayraklar)               */
+#define SYS_HANDLE_CLOSE 13   /* (tutamak)                                  */
+#define SYS_PORT_ALIVE   14   /* (tutamak) -> 1 canli, 0 olu                */
+#define SYS_IRQ_BIND     15   /* (irq, tutamak): kesmeyi porta mesaj yap    */
+#define SYS_IO_IN        16   /* (port, genislik)  - izin verilen portlar   */
+#define SYS_IO_OUT       17   /* (port, genislik, deger)                    */
+#define SYS_SPAWN        18   /* (ad*, uzunluk) -> surec numarasi           */
+#define SYS_WAIT         19   /* (surec numarasi): bitene kadar bekle       */
+#define SYS_PORT_CALL    20   /* (tutamak, mesaj*, cevap_portu): gonder + cevabi bekle      */
+#define SYS_PORT_REPLY_WAIT 21 /* (cevap_tutamagi, mesaj*, alma_portu): cevapla + siradakini bekle */
 
 /* Hata kodlari (POSIX'teki errno degerleriyle ayni) */
+#define E_PERM     1       /* izin yok */
+#define E_NOENT    2       /* boyle bir sey yok */
+#define E_BADF     9       /* gecersiz tutamak / dosya numarasi */
+#define E_AGAIN   11       /* simdi olmaz, sonra tekrar dene */
+#define E_NOMEM   12       /* bellek yetmedi */
 #define E_FAULT   14       /* gecersiz bellek adresi */
-#define E_BADF     9       /* gecersiz dosya numarasi */
+#define E_EXIST   17       /* zaten var */
+#define E_INVAL   22       /* gecersiz arguman */
+#define E_MFILE   24       /* tutamak tablosu dolu */
+#define E_PIPE    32       /* karsi taraf yok (port oldu / gonderen kalmadi) */
 #define E_NOSYS   38       /* boyle bir cagri yok */

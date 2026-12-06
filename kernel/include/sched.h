@@ -34,9 +34,22 @@ struct thread {
     int               last_cpu;
     bool              idle;
     bool              on_cpu;          /* bir cekirdekte calisiyor ya da yeni birakildi */
+    bool              handoff;         /* birazdan bekleyecek: uyandirdigini ayni cekirdekte calistir */
+    bool              donated;         /* devirle uyandi: uyandiranin kalan sure dilimini kullanir */
     struct thread    *next;            /* hazir / uyku kuyrugu baglantisi */
     struct thread    *all_next;        /* tum gorevler listesi */
+    struct thread    *wait_next;       /* bekleme kuyrugu baglantisi */
 };
+
+/* Bekleme kuyrugu: bir olayi (mesaj, bos yer...) bekleyen gorevler.
+ * Kuyrugu koruyan kilidi cagiran tutar; kesmeler kapali olmalidir. */
+struct waitq { struct thread *head, *tail; };
+
+/* Mevcut gorevi kuyruga ekle, kilidi birak, uyu; uyaninca kilidi tekrar al. */
+struct spinlock_s;
+void waitq_sleep(struct waitq *wq, void *spinlock);
+void waitq_wake_one(struct waitq *wq);
+void waitq_wake_all(struct waitq *wq);
 
 /* "gorevler" komutu icin anlik goruntu */
 struct thread_info {
@@ -63,6 +76,8 @@ __attribute__((noreturn)) void thread_exit(void);
  * thread_yield(). Olay olunca baskasi thread_unblock() cagirir. */
 void           thread_prepare_block(void);
 void           thread_unblock(struct thread *t);
+/* Istek/cevap islemi bitti: devredilen gorev hala bekliyorsa bos bir cekirdegi uyandir. */
+void           sched_handoff_finish(void);
 
 /* Kesme isleyicilerinden: */
 struct regs   *sched_tick(struct regs *r);        /* zamanlayici kesmesi */

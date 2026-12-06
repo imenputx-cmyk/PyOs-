@@ -1,7 +1,5 @@
-/* keyboard.h - PS/2 klavye surucusu (Turkce Q duzeni). */
+/* pyos/keyboard.h - Klavye tus kodlari ve klavye surucusu (klavye) protokolu. */
 #pragma once
-#include <stdint.h>
-#include <stdbool.h>
 
 /* Ozel tuslar: Unicode araliginin disindaki numaralar */
 #define KEY_ENTER     '\n'
@@ -22,12 +20,6 @@ enum {
 #define MOD_ALT   4
 #define MOD_ALTGR 8
 
-struct key_event {
-    uint32_t key;        /* Unicode karakter ya da KEY_* */
-    uint8_t  mods;
-    bool     pressed;
-};
-
-void keyboard_init(void);
-bool keyboard_read(struct key_event *ev);   /* olay yoksa false */
-void keyboard_wait(struct key_event *ev);   /* tus gelene kadar gorevi uyutur */
+/* Protokol */
+#define KBD_READ        1   /* siradaki tus olayi -> arg[0]=tus, arg[1]=degistiriciler, arg[2]=basildi mi */
+#define KBD_TEST_CRASH  99  /* test: surucu bilerek coker (gozetmen yeniden baslatir) */

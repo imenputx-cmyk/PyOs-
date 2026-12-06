@@ -1,5 +1,8 @@
 #include <kshell.h>
-#include <keyboard.h>
+#include <pyos/keyboard.h>
+#include <pyos/syscalls.h>
+#include <ipc.h>
+#include <services.h>
 #include <console.h>
 #include <kprintf.h>
 #include <timer.h>
@@ -20,6 +23,8 @@
 #define LINE_MAX 256
 #define MAX_ARGS 16
 
+struct key_event { uint32_t key; uint8_t mods; bool pressed; };
+
 static char   line[LINE_MAX];
 static char   history[LINE_MAX];
 static size_t line_len;
@@ -38,7 +43,7 @@ static void cmd_info(int argc, char **argv) {
     memcpy(brand, r, 48);
     const char *b = brand; while (*b == ' ') b++;
 
-    kprintf("İşletim sistemi : PyOs ++ 0.3 (aşama 3)\n");
+    kprintf("İşletim sistemi : PyOs ++ 0.4 (aşama 4)\n");
     kprintf("İşlemci         : %s\n", b);
     kprintf("Çekirdek sayısı : %u\n", cpu_count());
     kprintf("Ekran           : %ux%u piksel\n", fb_width(), fb_height());
@@ -63,12 +68,12 @@ static void cmd_uptime(int argc, char **argv) {
 
 static void cmd_cpus(int argc, char **argv) {
     (void)argc; (void)argv;
-    kprintf("Çekirdek  APIC  Doluluk  Şu anki görev\n");
+    kprintf("Çekirdek  APIC  Doluluk  Uyandırma   Şu anki görev\n");
     for (uint32_t i = 0; i < cpu_count(); i++) {
         struct cpu *c = cpu_get(i);
         uint64_t busy = c->ticks ? 100 - c->idle_ticks * 100 / c->ticks : 0;
         struct thread *t = c->current;
-        kprintf("   %-6u %-5u  %%%-6lu %s%s\n", c->id, c->lapic_id, busy,
+        kprintf("   %-6u %-5u  %%%-6lu %5lu/%-5lu %s%s\n", c->id, c->lapic_id, busy, c->kicks_got, c->kicks_sent,
                 t ? t->name : "-", i == 0 ? "  (açılış çekirdeği)" : "");
     }
 }
@@ -118,7 +123,7 @@ static void cmd_run(int argc, char **argv) {
         const struct module *m = module_find(argv[i]);
         if (!m) { klog(LOG_ERROR, "'%s' adında program yok ('programlar' yazın)", argv[i]); continue; }
         const char *err = NULL;
-        struct process *p = process_spawn(m->name, m->data, m->size, &err);
+        struct process *p = process_spawn(m->name, m->data, m->size, NULL, &err);
         if (!p) { klog(LOG_ERROR, "%s başlatılamadı: %s", m->name, err); continue; }
         pids[started++] = p->pid;
     }
@@ -158,6 +163,54 @@ static void cmd_tasktest(int argc, char **argv) {
     }
     while (tasks_left > 0) thread_sleep_ms(20);
     klog(LOG_OK, "Tüm görevler bitti.");
+}
+
+static void cmd_services(int argc, char **argv) {
+    (void)argc; (void)argv;
+    struct service_info sv[16];
+    size_t n = services_snapshot(sv, 16);
+    kprintf("Açılış servisleri (gözetmen izliyor):\n");
+    for (size_t i = 0; i < n; i++) {
+        bool alive = sv[i].pid && process_alive(sv[i].pid);
+        console_set_color(alive ? CONSOLE_GREEN : CONSOLE_RED);
+        kprintf("  ● ");
+        console_set_color(CONSOLE_TEXT);
+        kprintf("%-10s süreç %-4lu yeniden başlatma: %u\n", sv[i].name, sv[i].pid, sv[i].restarts);
+    }
+    char names[IPC_DATA_MAX + 1];
+    int len = kname_list(names, sizeof names);
+    if (len < 0) { klog(LOG_ERROR, "İsim sunucusuna ulaşılamadı (%d)", len); return; }
+    kprintf("İsim sunucusundaki kayıtlar:");
+    for (char *p = names; *p; ) {
+        char *end = p; while (*end && *end != '\n') end++;
+        char c = *end; *end = '\0';
+        console_set_color(CONSOLE_ACCENT);
+        kprintf(" %s", p);
+        console_set_color(CONSOLE_TEXT);
+        if (!c) break;
+        p = end + 1;
+    }
+    kprintf("\nKlavye kesmesi (IRQ 1) sayısı: %lu\n", ipc_irq_count(1));
+}
+
+static void cmd_processes(int argc, char **argv) {
+    (void)argc; (void)argv;
+    static struct process_info info[64];
+    size_t n = process_snapshot(info, 64);
+    kprintf("  Süreç  Tutamak  Ad\n");
+    for (size_t i = n; i-- > 0; ) kprintf("  %-6lu %-8d %s\n", info[i].pid, info[i].handles, info[i].name);
+}
+
+static int kbd = -1;   /* klavye servisine gonderme tutamagi */
+
+static void cmd_crash_driver(int argc, char **argv) {
+    (void)argc; (void)argv;
+    if (kbd < 0) { kprintf("Klavye sürücüsüne bağlı değilim.\n"); return; }
+    kprintf("Klavye sürücüsüne 'çök' mesajı gönderiliyor...\n");
+    struct ipc_msg req = { .type = KBD_TEST_CRASH, .cap = IPC_NO_HANDLE }, resp;
+    int err = kipc_call(kbd, &req, &resp);
+    kprintf("Cevap yerine hata geldi: %d (E_PIPE = karşı taraf yok). Gözetmen devreye girecek.\n", err);
+    thread_sleep_ms(100);              /* gozetmenin mesajlari komut satirindan once gorunsun */
 }
 
 static void cmd_memtest(int argc, char **argv) {
@@ -214,10 +267,13 @@ static const struct command commands[] = {
     { "çekirdekler",     "İşlemci çekirdekleri ve doluluk",             cmd_cpus },
     { "görevler",        "Çalışan görevler",                            cmd_threads },
     { "programlar",      "Çalıştırılabilir kullanıcı programları",      cmd_programs },
+    { "süreçler",        "Çalışan kullanıcı süreçleri",                 cmd_processes },
+    { "servisler",       "Sürücüler, servisler ve isim kayıtları",      cmd_services },
     { "çalıştır",        "Program çalıştırır: çalıştır <ad> [ad...]",   cmd_run },
     { "temizle",         "Ekranı temizler (Ctrl+L)",                    cmd_clear },
     { "test-görev",      "Görevleri tüm çekirdeklere dağıtır",          cmd_tasktest },
     { "test-bellek",     "kmalloc/kfree testi",                         cmd_memtest },
+    { "test-sürücü",     "Klavye sürücüsünü çökertir (yeniden başlar)",  cmd_crash_driver },
     { "test-bölme",      "Çekirdekte sıfıra bölme hatası",              cmd_divide },
     { "test-sayfa",      "Çekirdekte sayfa hatası",                     cmd_pagefault },
     { "yeniden-başlat",  "Bilgisayarı yeniden başlatır",                cmd_reboot },
@@ -317,6 +373,35 @@ static void handle_key(struct key_event *ev) {
     console_putc(ev->key);
 }
 
+/* Siradaki tusu klavye surucusunden iste. Surucu yoksa ya da cokmusse
+ * yeniden baslatilmasini bekleyip tekrar baglan. */
+static void read_key(struct key_event *ev) {
+    bool warned = false;
+    int attempts = 0;
+    for (;;) {
+        if (kbd < 0) {
+            kbd = kname_lookup("klavye");
+            if (kbd < 0) {
+                if (++attempts == 50) { klog(LOG_WARN, "Klavye sürücüsüne ulaşılamıyor, bekleniyor..."); warned = true; }
+                thread_sleep_ms(20);
+                continue;
+            }
+            if (warned) klog(LOG_OK, "Klavye sürücüsüne yeniden bağlanıldı.");
+            warned = false; attempts = 0;
+        }
+        struct ipc_msg req = { .type = KBD_READ, .cap = IPC_NO_HANDLE }, resp;
+        int err = kipc_call(kbd, &req, &resp);
+        if (err == 0) {
+            ev->key = (uint32_t)resp.arg[0];
+            ev->mods = (uint8_t)resp.arg[1];
+            ev->pressed = resp.arg[2] != 0;
+            return;
+        }
+        ipc_close(&kernel_handles, kbd);      /* surucu gitti: baglantiyi birak */
+        kbd = -1;
+    }
+}
+
 void kshell_main(void *arg) {
     (void)arg;
     console_set_color(CONSOLE_MUTED);
@@ -326,7 +411,7 @@ void kshell_main(void *arg) {
 
     for (;;) {
         struct key_event ev;
-        keyboard_wait(&ev);            /* tus gelene kadar uyu: islemciyi bosuna mesgul etme */
+        read_key(&ev);                 /* klavye surucusu cevap verene kadar uyu */
         handle_key(&ev);
     }
 }

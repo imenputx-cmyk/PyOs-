@@ -5,7 +5,7 @@ ISO'yu ekransiz QEMU'da acar, istenen metni Turkce Q klavyeden yaziliyormus gibi
 gonderir ve ekran goruntusunu kaydeder.
 
 Ornek:
-    python3 tools/qemu_test.py build/pyos.iso ekran.png --type "bilgi\\n"
+    python3 tools/qemu_test.py build/pyos.iso ekran.png --type "bilgi\\n{bekle}bellek\\n"
 """
 import argparse, os, socket, subprocess, sys, tempfile, time
 
@@ -47,8 +47,11 @@ def main():
             print("UYARI: acilis mesaji gelmedi", file=sys.stderr)
         s = socket.socket(socket.AF_UNIX); s.connect(mon); time.sleep(0.2)
         text = args.type.encode().decode('unicode_escape').encode('latin-1').decode('utf-8')
-        for ch in text:
-            s.sendall(f"sendkey {key_for(ch)}\n".encode()); time.sleep(0.04)
+        # "{bekle}" yazilan yerde 1 saniye durulur (orn. surucu yeniden baslarken)
+        for part_i, part in enumerate(text.split('{bekle}')):
+            if part_i: time.sleep(1.0)
+            for ch in part:
+                s.sendall(f"sendkey {key_for(ch)}\n".encode()); time.sleep(0.04)
         time.sleep(args.settle)
         ppm = os.path.join(tmp, 'screen.ppm')
         s.sendall(f"screendump {ppm}\n".encode()); time.sleep(1.0)

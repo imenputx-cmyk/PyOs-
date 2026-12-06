@@ -53,6 +53,7 @@ static bool grow(size_t need) {
     if (pages < GROW_PAGES) pages = GROW_PAGES;
     uint64_t phys = pmm_alloc_pages(pages);
     if (!phys) return false;
+    memset(phys_to_virt(phys), 0, pages * PAGE_SIZE);   /* eski icerik kalmasin */
     struct free_block *b = phys_to_virt(phys);
     b->h.size = pages * PAGE_SIZE - sizeof(struct header);
     total_bytes += pages * PAGE_SIZE;

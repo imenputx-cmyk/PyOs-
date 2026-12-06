@@ -52,9 +52,11 @@ USER_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-stack-protec
                 -fno-pic -fno-pie -m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
                 -MMD -MP -Iuserspace/include -Icommon/include
 USER_LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T userspace/user.ld
-USER_LIB_OBJS := $(BUILD)/user/lib/crt0.o $(BUILD)/user/lib/pyos.o \
+USER_LIB_OBJS := $(BUILD)/user/lib/crt0.o $(BUILD)/user/lib/pyos.o $(BUILD)/user/lib/ipc.o \
                  $(patsubst common/src/%.c,$(BUILD)/user/common/%.o,$(COMMON_SRCS))
-PROGRAMS     := $(patsubst userspace/programs/%.c,$(BUILD)/bin/%,$(wildcard userspace/programs/*.c))
+# programs/: kullanici programlari, servers/: servisler ve suruculer (hepsi ayni sekilde derlenir)
+PROGRAMS     := $(patsubst userspace/programs/%.c,$(BUILD)/bin/%,$(wildcard userspace/programs/*.c)) \
+                $(patsubst userspace/servers/%.c,$(BUILD)/bin/%,$(wildcard userspace/servers/*.c))
 
 $(BUILD)/user/lib/crt0.o: userspace/lib/crt0.asm
 	@mkdir -p $(dir $@)
@@ -69,6 +71,10 @@ $(BUILD)/user/common/%.o: common/src/%.c
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
 $(BUILD)/user/programs/%.o: userspace/programs/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) -c $< -o $@
+
+$(BUILD)/user/programs/%.o: userspace/servers/%.c
 	@mkdir -p $(dir $@)
 	$(CC) $(USER_CFLAGS) -c $< -o $@
 
@@ -116,7 +122,8 @@ run-uefi: $(ISO)
 
 # Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
 test: $(ISO)
-	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap\n" > $(BUILD)/test.log; \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap ipc-test\n{bekle}{bekle}{bekle}test-sürücü\n{bekle}servisler\n" > $(BUILD)/test.log; \
 	grep -q "Yığın testi geçti" $(BUILD)/test.log && grep -q "hoşça kal" $(BUILD)/test.log \
-	    && grep -q "asal bulundu" $(BUILD)/test.log \
+	    && grep -q "asal bulundu" $(BUILD)/test.log && grep -q "test bitti" $(BUILD)/test.log \
+	    && grep -q "yeniden çalışıyor" $(BUILD)/test.log && grep -q "yeniden başlatma: 1" $(BUILD)/test.log \
 	    && echo "TEST BASARILI ($(BUILD)/test.png)" || (echo "TEST BASARISIZ"; exit 1)

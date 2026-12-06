@@ -65,6 +65,14 @@ void lapic_send_ipi_all_others(uint8_t vector) {
     while (lapic_read(LAPIC_ICR_LOW) & (1 << 12)) cpu_pause();
 }
 
+void lapic_send_ipi(uint32_t dest, uint8_t vector) {
+    uint64_t f = irq_save();                 /* ICR iki yazmac: arada kesilmemeli */
+    while (lapic_read(LAPIC_ICR_LOW) & (1 << 12)) cpu_pause();
+    lapic_write(LAPIC_ICR_HIGH, dest << 24);
+    lapic_write(LAPIC_ICR_LOW, vector);
+    irq_restore(f);
+}
+
 /* ---- IOAPIC ---- */
 static volatile uint32_t *ioapic_regs[MAX_IOAPICS];
 

@@ -30,6 +30,28 @@ static void ready_push(struct thread *t) {
     ready_tail = t;
 }
 
+/* Kuyrugun basina: bir sonraki secilen bu olsun (dogrudan devir). */
+static void ready_push_front(struct thread *t) {
+    t->state = THREAD_READY;
+    t->next = ready_head;
+    ready_head = t;
+    if (!ready_tail) ready_tail = t;
+}
+
+/* Hazir kuyruguna is geldi: uyuyan (bos) bir cekirdek varsa hemen uyandir.
+ * Yoksa o cekirdek isi ancak bir sonraki zamanlayici tikinde (1 ms) fark ederdi. */
+static void kick_idle_cpu(void) {
+    if (!running) return;
+    struct cpu *self = this_cpu();
+    for (uint32_t i = 0; i < cpu_count(); i++) {
+        struct cpu *c = cpu_get(i);
+        if (c == self || !c->online || !c->current || !c->current->idle) continue;
+        c->kicks_sent++;
+        lapic_send_ipi(c->lapic_id, VEC_RESCHED);
+        return;
+    }
+}
+
 static struct thread *ready_pop(void) {
     struct thread *t = ready_head;
     if (t) { ready_head = t->next; if (!ready_head) ready_tail = NULL; t->next = NULL; }
@@ -70,6 +92,9 @@ static struct thread *thread_alloc(const char *name) {
 static bool alloc_kernel_stack(struct thread *t) {
     t->kstack_phys = pmm_alloc_pages(KERNEL_STACK_PAGES);
     if (!t->kstack_phys) return false;
+    /* Sifirla: eski icerik (orn. biten bir programin kodu) sizmasin. Ayrica QEMU
+     * gibi emulatorler eski kod sayfasina yapilan her yazmayi yavas yoldan gecirir. */
+    memset(phys_to_virt(t->kstack_phys), 0, KERNEL_STACK_PAGES * PAGE_SIZE);
     t->kstack_top = (uint64_t)phys_to_virt(t->kstack_phys) + KERNEL_STACK_PAGES * PAGE_SIZE;
     return true;
 }
@@ -80,6 +105,7 @@ static void publish(struct thread *t) {
     t->all_next = all_threads;
     all_threads = t;
     ready_push(t);
+    kick_idle_cpu();
     spin_unlock_irqrestore(&sched_lock);
 }
 
@@ -142,8 +168,12 @@ struct regs *schedule(struct regs *r) {
 
     spin_lock(&sched_lock);
     cur->regs = r;
+    c->handoff_pending = false;
     wake_sleepers();
     struct thread *next = ready_pop();
+    /* Kuyrukta hala is varsa bos bir cekirdegi uyandir. (Daha once gonderilen bir
+     * uyandirma, o cekirdek baska is aldigi icin bosa gitmis olabilir.) */
+    if (ready_head) kick_idle_cpu();
 
     if (!next) {
         /* Baska is yok: mevcut gorev hala calisabiliyorsa devam etsin. */
@@ -165,9 +195,13 @@ struct regs *schedule(struct regs *r) {
     next->on_cpu = true;
     next->last_cpu = (int)c->id;
     c->current = next;
+    /* Devirle uyanan gorev yeni bir dilim almaz, uyandiranin kalanini kullanir.
+     * Yoksa birbirini surekli uyandiran iki gorev hic kesilmez ve digerlerini ac birakir. */
+    bool donated = next->donated;
+    next->donated = false;
     spin_unlock(&sched_lock);
 
-    c->slice_left = TIME_SLICE_MS;
+    if (!donated) c->slice_left = TIME_SLICE_MS;
     if (next->kstack_top) tss_set_kernel_stack(next->kstack_top);
     uint64_t cr3 = next->proc ? next->proc->cr3 : vmm_kernel_cr3();
     if (read_cr3() != cr3) write_cr3(cr3);
@@ -185,7 +219,7 @@ void sched_after_switch(void) {
     p->on_cpu = false;
     if (!p->idle) {
         switch (p->state) {
-        case THREAD_READY:    ready_push(p); break;
+        case THREAD_READY:    ready_push(p); kick_idle_cpu(); break;
         case THREAD_SLEEPING: sleep_insert(p); break;
         case THREAD_DEAD:     all_remove(p); dead = p; break;
         default: break;                         /* BLOCKED: uyandiran kuyruga koyacak */
@@ -219,6 +253,11 @@ struct regs *sched_tick(struct regs *r) {
 }
 
 static struct regs *on_yield(struct regs *r) { return schedule(r); }
+static struct regs *on_resched(struct regs *r) {
+    if (!this_cpu()->current || !this_cpu()->current->idle) return r;
+    this_cpu()->kicks_got++;
+    return schedule(r);
+}
 static struct regs *on_timer(struct regs *r) { return sched_tick(r); }
 
 struct regs *sched_exit_current(struct regs *r) {
@@ -258,18 +297,42 @@ void thread_exit(void) {
 }
 
 void thread_prepare_block(void) {
-    spin_lock_irqsave(&sched_lock);
+    uint64_t f = irq_save();
+    spin_lock(&sched_lock);
     this_cpu()->current->state = THREAD_BLOCKED;
-    spin_unlock_irqrestore(&sched_lock);
+    spin_unlock(&sched_lock);
+    irq_restore(f);
 }
 
 void thread_unblock(struct thread *t) {
-    spin_lock_irqsave(&sched_lock);
+    uint64_t f = irq_save();
+    spin_lock(&sched_lock);
     if (t->state == THREAD_BLOCKED) {
         if (t->on_cpu) t->state = THREAD_READY;    /* henuz birakilmadi: after_switch kuyruga koyar */
-        else ready_push(t);
+        else if (this_cpu()->current && this_cpu()->current->handoff) {
+            /* Uyandiran gorev hemen bekleyecek (istek/cevap): uyanani baska
+             * cekirdege gondermek yerine bu cekirdekte siradaki yap. Cekirdekler
+             * arasi uyandirma (IPI) ve onbellek kaybi olmaz. */
+            ready_push_front(t);
+            t->donated = true;
+            this_cpu()->handoff_pending = true;
+        }
+        else { ready_push(t); kick_idle_cpu(); }
     }
-    spin_unlock_irqrestore(&sched_lock);
+    spin_unlock(&sched_lock);
+    irq_restore(f);
+}
+
+void sched_handoff_finish(void) {
+    uint64_t f = irq_save();
+    struct cpu *c = this_cpu();
+    if (c->handoff_pending) {
+        c->handoff_pending = false;
+        spin_lock(&sched_lock);
+        if (ready_head) kick_idle_cpu();
+        spin_unlock(&sched_lock);
+    }
+    irq_restore(f);
 }
 
 /* ---- Baslatma ---- */
@@ -277,6 +340,7 @@ void thread_unblock(struct thread *t) {
 void sched_init(void) {
     interrupt_register(VEC_TIMER, on_timer);
     interrupt_register(VEC_YIELD, on_yield);
+    interrupt_register(VEC_RESCHED, on_resched);
 }
 
 void sched_start_cpu(void) {
@@ -327,4 +391,37 @@ size_t sched_snapshot(struct thread_info *out, size_t max) {
     }
     spin_unlock_irqrestore(&sched_lock);
     return n;
+}
+
+/* ---- Bekleme kuyruklari ---- */
+
+void waitq_sleep(struct waitq *wq, void *lock_ptr) {
+    spinlock_t *lock = lock_ptr;
+    struct thread *t = this_cpu()->current;
+    t->wait_next = NULL;
+    if (wq->tail) wq->tail->wait_next = t; else wq->head = t;
+    wq->tail = t;
+
+    /* Kilit hala bizde iken "bekliyor" oluyoruz: uyandiran ancak kilidi
+     * aldiktan sonra bizi gorebilir, bu yuzden uyandirma kaybolmaz. */
+    thread_prepare_block();
+    spin_unlock(lock);
+    thread_yield();                 /* kesmeler kapali; int ile yine de calisir */
+    spin_lock(lock);
+}
+
+static struct thread *waitq_pop(struct waitq *wq) {
+    struct thread *t = wq->head;
+    if (t) { wq->head = t->wait_next; if (!wq->head) wq->tail = NULL; t->wait_next = NULL; }
+    return t;
+}
+
+void waitq_wake_one(struct waitq *wq) {
+    struct thread *t = waitq_pop(wq);
+    if (t) thread_unblock(t);
+}
+
+void waitq_wake_all(struct waitq *wq) {
+    struct thread *t;
+    while ((t = waitq_pop(wq))) thread_unblock(t);
 }

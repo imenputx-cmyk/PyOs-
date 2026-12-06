@@ -17,7 +17,8 @@
 #include <interrupts.h>
 #include <pic.h>
 #include <timer.h>
-#include <keyboard.h>
+#include <ipc.h>
+#include <services.h>
 #include <pmm.h>
 #include <vmm.h>
 #include <heap.h>
@@ -75,7 +76,7 @@ static void draw_desktop(void) {
     /* ust cubuk */
     fb_fill_round_rect(16, 14, 10, 10, 5, CONSOLE_ACCENT);
     fb_draw_text(36, 11, "PyOs ++", CONSOLE_TEXT, 1);
-    const char *right = "aşama 3 · çok çekirdek ve görevler";
+    const char *right = "aşama 4 · mikroçekirdek";
     fb_draw_text(w - 20 - fb_text_width(right, 1), 11, right, CONSOLE_MUTED, 1);
 
     /* konsol karti */
@@ -112,7 +113,7 @@ void kmain(void) {
     draw_desktop();
 
     console_set_color(CONSOLE_TEXT);
-    kprintf("PyOs ++ 0.3 başlıyor...\n\n");
+    kprintf("PyOs ++ 0.4 başlıyor...\n\n");
 
     /* 1) Bu cekirdegin kimligi (GS), GDT/TSS ve kesme tablosu */
     smp_init_bsp(smp_request.response->bsp_lapic_id);
@@ -142,14 +143,12 @@ void kmain(void) {
     ioapic_init();
     klog(LOG_OK, "APIC hazır: %u IOAPIC, eski PIC kapatıldı", acpi_ioapic_count);
 
-    keyboard_init();
-    klog(LOG_OK, "PS/2 klavye hazır (Türkçe Q)");
-
     /* 4) Gorevler, sistem cagrilari, programlar */
     sched_init();
     syscall_init();
+    ipc_init();
     modules_init(module_request.response);
-    klog(LOG_OK, "Zamanlayıcı ve sistem çağrıları hazır, %lu program yüklü", module_count());
+    klog(LOG_OK, "Zamanlayıcı, sistem çağrıları ve IPC hazır, %lu program yüklü", module_count());
 
     /* 5) Saat artik bu cekirdegin LAPIC zamanlayicisindan geliyor. Diger
      *    cekirdekleri uyandir ve hazir olmalarini bekle. */
@@ -158,6 +157,8 @@ void kmain(void) {
     smp_start_aps(smp_request.response);
     klog(LOG_OK, "%u işlemci çekirdeği çalışıyor", cpu_count());
 
+    /* 6) Mikrocekirdek servisleri: isim sunucusu ve suruculer kullanici alaninda */
+    services_start();
     thread_create_kernel("kabuk", kshell_main, NULL);
     serial_write("[PyOs++] Acilis tamamlandi.\n");
 

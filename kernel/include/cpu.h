@@ -27,6 +27,14 @@ static inline void interrupts_disable(void) { __asm__ volatile ("cli" ::: "memor
 static inline bool interrupts_enabled(void) {
     uint64_t f; __asm__ volatile ("pushfq; pop %0" : "=r"(f)); return f & (1 << 9);
 }
+/* Kesmeleri kapat, onceki durumu dondur / geri yukle. */
+static inline uint64_t irq_save(void) {
+    uint64_t f; __asm__ volatile ("pushfq; pop %0; cli" : "=r"(f) : : "memory"); return f;
+}
+static inline void irq_restore(uint64_t f) {
+    if (f & (1 << 9)) __asm__ volatile ("sti" ::: "memory");
+}
+
 /* Bir sonraki kesmeye kadar uyu (kesmeler acik olmali). */
 static inline void cpu_wait(void) { __asm__ volatile ("sti; hlt" ::: "memory"); }
 static inline void cpu_pause(void) { __asm__ volatile ("pause"); }
