@@ -308,6 +308,14 @@ static int cmd_touch(int argc, char **argv) {
     return rc;
 }
 
+static int cmd_eject(int argc, char **argv) {
+    if (argc < 2) { printf("kullanım: eject </disk1|/disk2|/disk3>\n"); return 1; }
+    if (fs_volume_of(argv[1]) == 0) { printf("eject: %s bir ek disk değil (kök disk çıkarılamaz)\n", argv[1]); return 1; }
+    if (fs_eject(argv[1]) < 0) { err("eject", argv[1]); return 1; }
+    out("%s: bütün veriler yazıldı, disk artık güvenle çıkarılabilir\n", argv[1]);
+    return 0;
+}
+
 static int cmd_df(int argc, char **argv) {
     (void)argc; (void)argv;
     /* Kok disk ve takili ek diskler (/disk1, /disk2, /disk3) */
@@ -359,6 +367,7 @@ static const struct command commands[] = {
     { "mv",      "taşı",   "Taşır ya da adını değiştirir",               cmd_mv },
     { "cp",      "kopyala","Dosya kopyalar",                             cmd_cp },
     { "df",      "disk",   "Disk kullanımı",                             cmd_df },
+    { "eject",   "çıkar",  "Diski güvenle çıkarır (çıkar /disk1)",       cmd_eject },
     { "date",    "tarih",  "Tarih ve saat",                              cmd_date },
     { "clear",   "temizle","Ekranı temizler",                            cmd_clear },
     { "exit",    "çıkış",  "Kabuktan çıkar (çekirdek kabuğuna döner)",   cmd_exit },

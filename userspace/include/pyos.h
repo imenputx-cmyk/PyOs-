@@ -140,6 +140,7 @@ const char *strerror(int e);
 /* PyOs'a ozel yardimcilar */
 int   fs_usage(struct fs_usage *u);                 /* disk boyutu ve bos alan (kok disk) */
 int   fs_usage_at(const char *path, struct fs_usage *u);   /* yolun bulundugu disk */
+int   fs_eject(const char *path);                   /* diski guvenle cikar (/disk1...) */
 int   fs_volume_of(const char *path);               /* 0: kok disk, 1: /disk1 (takiliysa)... */
 int   path_resolve(const char *path, char *out, size_t size);   /* mutlak, sade yol */
 /* Diskteki programi baslat. argv NULL ile biter; extra: "AD=DEGER" ekleri (NULL ile biter, NULL olabilir).

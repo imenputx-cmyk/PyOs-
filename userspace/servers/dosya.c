@@ -1077,17 +1077,88 @@ static int mount(void) {
     return 0;
 }
 
+/* Bagli disk degistiyse (cikarildi, yenisi takildi) ya da guvenle cikarildiysa doner */
+#define SERVE_GONE    1
+#define SERVE_EJECTED 2
+
+/* Disk takili mi? Ek diskler icin: surucunun verdigi "ortam numarasi" (USB bellek her
+ * takilista artar; sabit diskler 0 doner) ya da -hata (cikarilmis). */
+static long media_check(void) {
+    struct ipc_msg m, r;
+    msg_init(&m, BLK_INFO);
+    m.arg[2] = 0;
+    m.arg[BLK_ARG_DISK] = disk_no;
+    int err = ipc_call(disk, &m, &r);
+    if (err) return err;
+    if (r.arg[0] < 0) return r.arg[0];
+    return r.arg[2];
+}
+
+static void print_mounted(void) {
+    unsigned long total = (unsigned long)((uint64_t)total_clusters * cluster_bytes >> 20);
+    unsigned long freem = (unsigned long)((uint64_t)free_count * cluster_bytes >> 20);
+    if (disk_no) printf("%s: %s \"%s\" /%s klasörüne bağlandı: %lu MiB, %lu MiB boş\n", my_name, disk_name,
+                        volume_label, disk_name, total, freem);
+    else printf("dosya: FAT32 \"%s\" bağlandı: %lu MiB, %lu MiB boş\n", volume_label, total, freem);
+}
+
+/* Disk birakilinca her seyi unut: acik dosyalar, onbellek, istemci tamponlari */
+static void forget_all(void) {
+    for (int i = 0; i < MAX_OPEN; i++) files[i].used = false;
+    for (int i = 0; i < CACHE_N; i++) { cache[i].valid = false; cache[i].dirty = false; }
+    dirty_count = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        if (!clients[i].pid) continue;
+        mem_unmap(clients[i].va);
+        handle_close(clients[i].handle);
+        clients[i].pid = 0;
+    }
+}
+
+static int serve(int port, long gen);
+
 int main(int argc, char **argv) {
-    /* "dosya disk2": ikinci (ucuncu...) disk. 30 saniyede gelmezse takili degildir, sessizce cik. */
+    /* "dosya disk2": ek disk. Disk ne zaman gelirse (acilista ya da sonradan takilan USB
+     * bellek) baglanir; cikarilinca birakilir ve yenisi beklenir. */
     if (argc > 1 && strncmp(argv[1], "disk", 4) == 0 && argv[1][4] >= '1' && argv[1][4] <= '9' && !argv[1][5]) {
         disk_no = argv[1][4] - '0';
         snprintf(disk_name, sizeof disk_name, "disk%d", disk_no);
         snprintf(my_name, sizeof my_name, "dosya%d", disk_no);
-        /* Disk suruculeri sirayla acilir (USB yavas): bir sure bekle, gelmezse disk yoktur. */
-        int dn = -1;
-        for (int t = 0; t < 300 && (dn = name_lookup(disk_name)) == -E_NOENT; t++) sleep_ms(100);
-        if (dn < 0) return 0;
-        handle_close(dn);
+        long skip_gen = -1;                  /* bu ortami baglama (guvenle cikarildi ya da FAT32 degil) */
+        for (int round = 0; ; round++) {
+            int dn = name_lookup(disk_name);
+            if (dn < 0) { sleep_ms(round < 150 ? 200 : 1000); continue; }
+            handle_close(dn);
+            long gen = disk_connect() < 0 ? -E_IO : media_check();
+            if (gen < 0 || gen == skip_gen) { sleep_ms(1000); continue; }
+            int err = mount();
+            if (err < 0) {
+                if (err == -E_IO) { sleep_ms(1000); continue; }
+                printf("%s: %s üzerinde FAT32 dosya sistemi bulunamadı\n", my_name, disk_name);
+                skip_gen = gen;
+                continue;
+            }
+            int port = port_create();
+            if (port < 0 || name_register(my_name, port) < 0) {
+                printf("%s: kayıt başarısız\n", my_name);
+                if (port >= 0) handle_close(port);
+                forget_all();
+                sleep_ms(1000);
+                continue;
+            }
+            print_mounted();
+            if (gen > 0) timer_set(port, 1000, 1000);     /* cikarilabilir: saniyede bir bak */
+            int why = serve(port, gen);
+            handle_close(port);                           /* ad isim sunucusundan duser */
+            forget_all();
+            if (why == SERVE_EJECTED) {
+                printf("%s: /%s güvenle çıkarılabilir\n", my_name, disk_name);
+                skip_gen = gen;
+            } else {
+                printf("%s: /%s çıkarıldı\n", my_name, disk_name);
+                skip_gen = -1;
+            }
+        }
     }
     int err = disk_connect();
     if (err < 0) { printf("%s: disk bulunamadı (%d)\n", my_name, err); return 0; }
@@ -1095,24 +1166,45 @@ int main(int argc, char **argv) {
 
     int port = port_create();
     if (port < 0 || name_register(my_name, port) < 0) { printf("%s: kayıt başarısız\n", my_name); return 1; }
-    if (disk_no) printf("%s: %s \"%s\" /%s klasörüne bağlandı: %lu MiB, %lu MiB boş\n", my_name, disk_name, volume_label, disk_name,
-                        (unsigned long)((uint64_t)total_clusters * cluster_bytes >> 20),
-                        (unsigned long)((uint64_t)free_count * cluster_bytes >> 20));
-    else printf("dosya: FAT32 \"%s\" bağlandı: %lu MiB, %lu MiB boş\n", volume_label,
-           (unsigned long)((uint64_t)total_clusters * cluster_bytes >> 20),
-           (unsigned long)((uint64_t)free_count * cluster_bytes >> 20));
+    print_mounted();
+    serve(port, 0);
+    return 0;
+}
 
+static int serve(int port, long gen) {
     struct ipc_msg m;
     int reply = IPC_NO_HANDLE;
     for (;;) {
         if (port_reply_wait(reply, &m, port) < 0) { reply = IPC_NO_HANDLE; continue; }
         reply = m.reply;
+        if (m.type == IPC_TYPE_TIMER) {                       /* cikarilabilir disk: hala takili mi */
+            reply = IPC_NO_HANDLE;
+            if (media_check() != gen) return SERVE_GONE;
+            continue;
+        }
         uint64_t pid = m.sender;
         uint8_t *buf = client_buf(pid);
         uint32_t free_before = free_count;
         long r;
 
-        if (m.type == FS_ATTACH) {
+        if (m.type == FS_UNMOUNT) {                           /* guvenle cikarma */
+            if (!disk_no) r = -E_BUSY;
+            else {
+                r = write_fsinfo();
+                if (cache_sync() < 0 || r < 0) r = -E_IO;
+                else {
+                    struct ipc_msg fl; msg_init(&fl, BLK_FLUSH); fl.arg[BLK_ARG_DISK] = disk_no;
+                    struct ipc_msg fr;
+                    ipc_call(disk, &fl, &fr);
+                    r = 0;
+                }
+            }
+            if (r == 0) {                                     /* cevabi simdi ver, sonra birak */
+                m.cap = IPC_NO_HANDLE; m.reply = IPC_NO_HANDLE; m.arg[0] = 0; m.length = 0;
+                if (reply >= 0) { port_send(reply, &m); handle_close(reply); }
+                return SERVE_EJECTED;
+            }
+        } else if (m.type == FS_ATTACH) {
             r = attach(pid, m.cap);
             m.cap = IPC_NO_HANDLE;
         } else if (m.type == FS_SYNC) {

@@ -142,6 +142,7 @@ struct usb_dev {
 struct disk {
     int      number;             /* diskN, -1: henuz kaydolmadi */
     bool     gone;               /* aygit cikarildi */
+    uint32_t gen;                /* ortam numarasi: her takilista artar (dosya sunucusu degisimi anlar) */
     struct usb_dev *dev;
     int      func;
     uint64_t sectors;
@@ -648,7 +649,9 @@ static long bot_command(struct usb_dev *d, struct func *f, const uint8_t *cdb, i
                         const uint64_t *phys, const uint32_t *lens, int nseg, uint32_t total);
 
 static bool storage_setup(struct usb_dev *d, struct func *f) {
-    if (disk_count >= MAX_DISKS) return false;
+    int slot = -1;                               /* once cikarilmis bir diskin yerini (numarasini) kullan */
+    for (int i = 0; i < disk_count && slot < 0; i++) if (disks[i].gone && disks[i].number >= 0) slot = i;
+    if (slot < 0 && disk_count >= MAX_DISKS) return false;
     uint8_t *data = f->buf + 64;                 /* CBW 0, CSW 32, veri 64.. */
     uint64_t data_phys = f->buf_phys + 64;
     uint32_t dlen;
@@ -682,10 +685,15 @@ static bool storage_setup(struct usb_dev *d, struct func *f) {
     uint32_t last = (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 | (uint32_t)data[2] << 8 | data[3];
     uint32_t bsize = (uint32_t)data[4] << 24 | (uint32_t)data[5] << 16 | (uint32_t)data[6] << 8 | data[7];
     if (bsize != SECTOR) { printf("usb: %s: %u baytlık sektör desteklenmiyor\n", d->name, bsize); return false; }
-    struct disk *k = &disks[disk_count];
-    *k = (struct disk){ -1, false, d, (int)(f - d->funcs), (uint64_t)last + 1, "" };
+    if (slot < 0) { slot = disk_count++; disks[slot] = (struct disk){ .number = -1 }; }
+    struct disk *k = &disks[slot];
+    k->gone = false;
+    k->gen++;
+    k->dev = d;
+    k->func = (int)(f - d->funcs);
+    k->sectors = (uint64_t)last + 1;
     snprintf(k->model, sizeof k->model, "%s", model[0] ? model : d->name);
-    f->disk = disk_count++;
+    f->disk = slot;
     return true;
 }
 
@@ -896,6 +904,7 @@ static void attach_port(int port) {
             if (storage_setup(d, f)) {
                 struct disk *k = &disks[f->disk];
                 printf("usb: bellek: %s, %lu MiB (%s)\n", k->model, (unsigned long)(k->sectors / 2048), speed_name(speed));
+                if (k->number >= 0) printf("usb: disk%d: %s (yeniden takıldı)\n", k->number, k->model);
             } else f->kind = F_NONE;
         }
     }
@@ -1180,6 +1189,7 @@ static void serve(struct ipc_msg *m) {
         if (!k) { r = -E_NOENT; break; }
         r = k->gone ? -E_IO : (long)k->sectors;
         resp.arg[1] = SECTOR;
+        resp.arg[2] = k->gen;
         msg_set_text(&resp, k->model);
         break;
     case BLK_READ:
