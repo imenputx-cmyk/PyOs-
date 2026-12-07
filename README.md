@@ -2,9 +2,31 @@
 
 x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdekli bir masaüstü işletim sistemi.
 
-![Aşama 6: masaüstü — dosya yöneticisi, terminal, Yılan oyunu](docs/ekran-asama6.png)
+![Aşama 7: ağ bilgisi, ping, NVMe ve USB bellek, ses çalma](docs/ekran-asama7.png)
 
 Şu an çalışanlar:
+
+- **Aşama 7 — donanım:** Hepsi kullanıcı alanında çalışan ayrı sürücülerdir; aygıt yoksa sessizce kapanırlar.
+  - **NVMe disk** (`nvme`): yönetim ve G/Ç kuyrukları, MSI-X kesmesi, büyük aktarımlar (PRP listesi).
+    Her ad alanı bir disktir. Diskler sırayla numara alır: önce SATA, sonra NVMe, sonra USB.
+    Sadece NVMe diskle de açılır (QEMU'da ~300 MiB/s).
+  - **USB** (`usb`, xHCI denetleyicisi — USB 1/2/3):
+    - **Klavye:** tuşlar PS/2 tarama kodlarına çevrilip `klavye` sürücüsüne gönderilir; Türkçe Q, AltGr ve
+      Ctrl+C aynı yoldan geçer. Basılı tutulan tuş tekrarlanır.
+    - **Fare ve tablet:** HID rapor tanımı çözümlenir (düğmeler, X/Y, tekerlek). Tablet mutlak konum verir:
+      QEMU'da fare pencereye hapsolmaz.
+    - **USB bellek** (Bulk-Only + SCSI): `diskN` olarak kaydolur ve `/diskN` klasörüne bağlanır.
+    - Çalışırken takıp çıkarma. PS/2 denetleyicisi olmayan bilgisayarlarda klavye ve fare sadece USB'den gelir.
+  - **Ağ** (`e1000` + `ag`): Intel e1000/e1000e ağ kartı sürücüsü, TCP/IP için **lwIP 2.2.0**
+    (`third_party/lwip`). DHCP ile adres alır, DNS ile ad çözer. Programlar `<pyos.h>`'deki `net_*`
+    fonksiyonlarıyla TCP ve UDP soketi açar (`net_connect`, `net_listen`, `net_accept`, `net_send`…).
+    Programlar: `ping`, `indir` (HTTP ile dosya indirme, ~7 MB/s), `web-sunucu`, `ag-bilgi`.
+  - **Ses** (`ses`, Intel HD Audio): kodek taranır, her çıkış ucundan (hoparlör, kulaklık, hat çıkışı)
+    DAC'a giden yol bulunup açılır. `cal müzik.wav` WAV dosyası çalar (8/16 bit, mono/stereo,
+    8–96 kHz), `cal -ton 440` deneme sesi, `cal -ses 50` ses düzeyi. Diskte örnek: `/müzik/neşeye-övgü.wav`.
+  - Çekirdek: MSI-X kesmeleri (NVMe ve bazı USB denetleyicileri bunu ister).
+
+![Aşama 6: masaüstü — dosya yöneticisi, terminal, Yılan oyunu](docs/ekran-asama6.png)
 
 - **Aşama 6 eksiklerinin giderilmesi:**
   - **Ctrl+C programı durdurur:** Terminalde ya da metin konsolunda çalışan program (ve onun başlattığı
@@ -90,16 +112,22 @@ sudo apt install build-essential nasm xorriso qemu-system-x86 git ovmf python3-p
 ```sh
 make        # çekirdeği, build/pyos.iso kalıbını ve build/disk.img diskini derler
 make disk       # sadece disk kalıbını yeniden oluşturur (64 MiB, FAT32)
-make run        # QEMU'da 4 çekirdekle, diskle çalıştırır (BIOS); çekirdek mesajları terminalde görünür
+make run        # QEMU'da 4 çekirdekle, diskle çalıştırır (BIOS); çekirdek mesajları terminalde görünür.
+                # USB tablet, ses kartı ve ağ kartı da takılıdır
+make run USB=bellek.img NVME=nvme.img   # ek olarak USB bellek ve/veya NVMe disk takar
+make run-ag     # ağ ile; bilgisayardaki http://localhost:8080 PyOs'taki web-sunucu'ya gider
 make run-uefi   # QEMU'da UEFI ile çalıştırır
 make test       # otomatik deneme: disksiz açılış; diskle masaüstü, terminalde komutlar, oturumu kapatma;
-                # Ctrl+C, pano, ikinci disk ve çözünürlük değiştirme
+                # Ctrl+C, pano, ikinci disk, çözünürlük; Aşama 7: PS/2'siz (USB klavye/fare),
+                # NVMe + USB bellek, ağ testi, ses kaydında 440 Hz denetimi
 make clean      # derleme çıktılarını siler
 ```
 
 `disk/` klasöründeki her şey diskin köküne, derlenen programlar `/bin` klasörüne kopyalanır
 (`tools/mkdisk.py`). Sistemde yapılan değişiklikler `build/disk.img` dosyasında kalır.
 Diski sıfırlamak için `make disk` yazın.
+
+Başka bir disk kalıbı yapmak için (örneğin USB bellek): `LABEL=BELLEK python3 tools/mkdisk.py bellek.img 64 klasör/`.
 
 ## Kabuk komutları
 
@@ -167,15 +195,26 @@ kendi deneme kabuğu açılır.
 | `ekran` | Ekran Ayarları: çözünürlük seçimi (oklar ve Enter ya da fare) |
 | `bekle [-y] <saniye>` | Bekler (`-y`: işlemciyi meşgul ederek). Ctrl+C denemesi için |
 | `fpu-test` | Kayan noktalı sayı yazmaçlarının görev değişiminde korunduğunu dener |
+| `ag-bilgi` | Ağ kartı, MAC, IP adresi, ağ geçidi, DNS, paket sayıları. `ag-bilgi dns 1.1.1.1` DNS sunucusunu değiştirir |
+| `ping [-c sayı] <adres>` | ICMP yankı isteği gönderir, gidiş-dönüş süresini ölçer |
+| `indir <http://...> [dosya]` | HTTP ile dosya indirir (`-`: ekrana yazar). Yönlendirmeleri izler; HTTPS yok |
+| `web-sunucu [port] [klasör]` | Klasördeki dosyaları HTTP ile sunar, klasörleri listeler |
+| `ag-test` | TCP/UDP soketlerini dener (`tools/yanki_sunucu.py` ile birlikte) |
+| `cal <dosya.wav>` | WAV çalar. `cal -ton <Hz> [ms]` sinüs sesi, `cal -ses [0-100]` ses düzeyi. Ctrl+C susturur |
 
 ## Servisler (`userspace/servers/`)
 
 | Servis | Ne yapar |
 |---|---|
 | `isimler` | İsim sunucusu: `klavye` gibi adları portlara bağlar |
-| `klavye` | PS/2 klavye (Türkçe Q) ve fare sürücüsü. Olayları abone olan programa (masaüstünde `pencere`) mesajla gönderir |
+| `klavye` | PS/2 klavye (Türkçe Q) ve fare sürücüsü. USB klavye ve fareden gelen girdiyi de dağıtır. Olayları abone olan programa (masaüstünde `pencere`) mesajla gönderir |
 | `pencere` | Pencere sunucusu: ekranı devralır, pencereleri birleştirir, fare ve klavyeyi odaktaki pencereye iletir, görev çubuğu ve Başlat menüsü, pano, çözünürlük değiştirme |
 | `ahci` | SATA disk sürücüsü. Çekirdek ona yalnızca kendi PCI aygıtının yazmaçlarını, DMA belleğini ve MSI kesmesini verir. Bulduğu diskleri `disk0`…`disk3` adlarıyla kaydeder |
+| `nvme` | NVMe disk sürücüsü. Ad alanlarını SATA disklerinden sonraki `diskN` adlarıyla kaydeder |
+| `usb` | xHCI USB sürücüsü: klavye, fare, tablet ve USB bellek (`diskN`). Takıp çıkarmayı izler |
+| `e1000` | Intel e1000/e1000e ağ kartı sürücüsü (`ag-karti`): ham Ethernet çerçeveleri, paylaşılan bellekte 64 yuva |
+| `ag` | Ağ sunucusu: lwIP ile TCP/IP, DHCP, DNS, ping. Programlara soket arayüzü sunar (`pyos/net.h`) |
+| `ses` | Intel HD Audio ses sürücüsü: kodek tarama, çıkış yolları, 64 KiB halka tampon (`pyos/sound.h`) |
 | `dosya` | FAT32 dosya sistemi sunucusu. `disk0` için `dosya`, diğer diskler için `dosya1`… adıyla kaydolur (`/disk1`…) |
 | `yanki` | Gelen mesajı geri gönderen deneme sunucusu (`ipc-test` kullanır) |
 
@@ -228,9 +267,13 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 | `userspace/lib/` | Programların kütüphanesi: başlangıç kodu (`crt0`), `printf`, `malloc`, dosya fonksiyonları (`file.c`), program başlatma (`exec.c`), mesajlaşma, çizim (`gfx.c`) ve pencere (`gui.c`) kütüphaneleri |
 | `userspace/programs/` | Kullanıcı programları |
 | `userspace/servers/` | Sürücüler ve servisler (kullanıcı alanında) |
+| `userspace/lwip/` | lwIP'nin PyOs ayarları (`lwipopts.h`) ve derleyici uyarlaması (`arch/cc.h`) |
+| `third_party/lwip/` | lwIP 2.2.0 kaynak kodu (BSD lisansı, `COPYING`), değiştirilmeden |
 | `disk/` | Diskin içeriği (kalıba kopyalanır) |
 | `tools/mkdisk.py` | MBR + FAT32 disk kalıbı oluşturur |
-| `tools/qemu_test.py` | QEMU'yu açıp Türkçe metin yazdıran ve ekran görüntüsü alan test aracı |
+| `tools/qemu_test.py` | QEMU'yu açıp Türkçe metin yazdıran ve ekran görüntüsü alan test aracı (`{monitör:...}` ile aygıt takıp çıkarır) |
+| `tools/yanki_sunucu.py` | Ağ testi için bilgisayarda çalışan TCP/UDP yankı sunucusu |
+| `tools/ornek_ses.py`, `tools/wav_frekans.py` | Örnek WAV dosyasını üretir; testte kaydedilen sesin frekansını ölçer |
 
 ## Yol haritası
 
@@ -241,11 +284,17 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 - [x] **Aşama 5:** AHCI disk, FAT32, kabuk
 - [x] **Aşama 6:** Fare, pencere yöneticisi, terminal, dosya yöneticisi, editör, oyun
   - [x] Eksikler: Ctrl+C ile durdurma, birden çok disk, FPU/SSE, pano ve seçme, çözünürlük değiştirme
-- [ ] **Aşama 7:** USB, NVMe, ses, ağ (lwIP)
+- [x] **Aşama 7:** USB, NVMe, ses, ağ (lwIP)
 
 ### Bilinen eksikler
 
 - Çözünürlük sadece QEMU/Bochs/VirtualBox'ın VBE uyumlu ekran kartlarında değiştirilebilir; diğer
   kartlarda açılış çözünürlüğü kullanılır (Ekran uygulaması bunu söyler).
-- Diskler açılışta bulunur; sonradan takılan disk görülmez. Disk başına sadece ilk FAT32 bölümü kullanılır.
+- SATA ve NVMe diskler açılışta bulunur. Sonradan takılan USB bellek `diskN` adını alır ama açılıştan sonraki
+  ilk 30 saniyede takılmadıysa bir klasöre bağlanmaz. Disk başına sadece ilk FAT32 bölümü kullanılır.
+  Çıkarmadan önce yazılanlar diske gönderilir ama "güvenle çıkar" komutu yoktur.
+- USB: hub (çoklayıcı), USB ses/ağ/yazıcı aygıtları desteklenmez. USB belleklerde 512 baytlık sektör gerekir.
+- Ağ: sadece Intel e1000 ailesi kartlar (Realtek, kablosuz yok). IPv6 ve HTTPS yok.
+- Ses: sadece çıkış (mikrofon yok), aynı anda tek program çalabilir; örnekleme hızı dönüştürülmez
+  (8, 11.025, 16, 22.05, 24, 32, 44.1, 48, 88.2, 96 kHz desteklenir).
 - Ctrl+C, programın açtığı dosyaları kaydetmeden kapatır (Unix'teki gibi programa haber verilmez).

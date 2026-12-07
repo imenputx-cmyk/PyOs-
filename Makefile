@@ -28,7 +28,7 @@ OBJS     := $(patsubst kernel/src/%.c,$(BUILD)/obj/%.o,$(C_SRCS)) \
             $(patsubst kernel/src/%.asm,$(BUILD)/obj/%.asm.o,$(ASM_SRCS)) \
             $(patsubst common/src/%.c,$(BUILD)/obj/common/%.o,$(COMMON_SRCS))
 
-.PHONY: all disk run run-uefi test clean
+.PHONY: run-ag all disk run run-uefi test clean
 
 all: $(ISO) $(DISK)
 
@@ -131,6 +131,11 @@ $(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 
 # ---- Disk: FAT32 kalibi. Programlar /bin'e, disk/ klasorundekiler koke ----
 QEMU_DISK  = -boot d -drive file=$(DISK),format=raw,if=none,id=disk0 -device ide-hd,drive=disk0,bus=ide.0
+# Asama 7 aygitlari: USB denetleyicisi + tablet (fare QEMU penceresine hapsolmaz), ses karti.
+# Ag karti (e1000e) q35'te kendiliginden vardir. Istege bagli: make run USB=bellek.img NVME=nvme.img
+QEMU_DEV   = -device qemu-xhci,id=xhci -device usb-tablet,bus=xhci.0 -device ich9-intel-hda -device hda-output \
+             $(if $(USB),-drive file=$(USB),format=raw,if=none,id=usbdisk -device usb-storage,drive=usbdisk,bus=xhci.0) \
+             $(if $(NVME),-drive file=$(NVME),format=raw,if=none,id=nvm0 -device nvme,serial=PYOS0,drive=nvm0)
 
 # Ornek ses dosyasi derlemede uretilir (depoya ikili dosya koymamak icin)
 SAMPLE_WAV := $(BUILD)/ornek.wav
@@ -144,7 +149,12 @@ $(DISK): $(USER_PROGRAMS) $(shell find disk -type f) tools/mkdisk.py $(SAMPLE_WA
 disk: $(DISK)
 
 run: $(ISO) $(DISK)
-	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK)
+	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK) $(QEMU_DEV)
+
+# Ag ile: bilgisayardaki localhost:8080, PyOs'taki 80. porta yonlenir (web-sunucu icin)
+run-ag: $(ISO) $(DISK)
+	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK) $(QEMU_DEV) \
+	    -nic user,model=e1000e,hostfwd=tcp:127.0.0.1:8080-:80
 
 clean:
 	rm -rf $(BUILD)
@@ -153,7 +163,7 @@ clean:
 OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
 run-uefi: $(ISO) $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK) \
-	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF)
+	    $(QEMU_DEV) -drive if=pflash,format=raw,readonly=on,file=$(OVMF)
 
 # Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
 # 1) Disksiz: cekirdek kabugu, surec ve surucu testleri
