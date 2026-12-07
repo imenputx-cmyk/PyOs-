@@ -22,3 +22,6 @@ struct pci_info {
 #define PCI_CLASS_NETWORK   0x02
 #define PCI_SUB_ETHERNET    0x00
 #define PCI_PROGIF_NVME     0x02
+#define PCI_CLASS_SERIAL    0x0C
+#define PCI_SUB_USB         0x03
+#define PCI_PROGIF_XHCI     0x30

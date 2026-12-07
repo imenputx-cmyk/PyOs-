@@ -73,7 +73,8 @@ def main():
         pos = [args.screen_w // 2, args.screen_h // 2]   # pencere sunucusu imleci ortada baslatir
         # Ozel isaretler: {bekle} 1 sn, {bekle:300} 300 ms, {yukarı} {aşağı} {sol} {sağ} oklar,
         # {tuş:ctrl-alt-t} herhangi bir tus birlesimi, {git:x,y} imleci ekranda (x,y)'ye goturur,
-        # {tık} {çifttık} {sağtık} fare dugmeleri, {bas} ... {bırak} basili tutup surukleme.
+        # {tık} {çifttık} {sağtık} fare dugmeleri, {bas} ... {bırak} basili tutup surukleme,
+        # {monitör:device_del u1} QEMU monitorune ham komut.
         for part in re.split(r'(\{[^}]*\})', text):
             if not part: continue
             if part.startswith('{') and part.endswith('}'):
@@ -83,6 +84,7 @@ def main():
                 elif name in ('yukarı', 'aşağı', 'sol', 'sağ'):
                     send("sendkey " + {'yukarı': 'up', 'aşağı': 'down', 'sol': 'left', 'sağ': 'right'}[name])
                 elif name == 'tuş': send("sendkey " + arg)
+                elif name == 'monitör': send(arg); time.sleep(0.3)   # ham QEMU komutu (orn. device_add)
                 elif name == 'git':
                     x, y = (int(v) for v in arg.split(','))
                     dx, dy = x - pos[0], y - pos[1]

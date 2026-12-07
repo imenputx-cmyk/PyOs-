@@ -229,7 +229,7 @@ static void read_hardware(void) {
     /* Durum yazmacinin 0. biti: okunacak bayt var. Bir kesme bildiriminde
      * birden fazla bayt olabilir, hepsini oku. 5. bit: bayt fareden. */
     long st;
-    while ((st = io_in8(0x64)) & 1) {
+    for (int guard = 0; guard < 256 && ((st = io_in8(0x64)) & 1); guard++) {
         uint8_t b = (uint8_t)io_in8(0x60);
         if (st & 0x20) mouse_byte(b); else handle_scancode(b);
     }
@@ -242,15 +242,21 @@ int main(void) {
 
     long err = io_in8(0x64);
     if (err < 0) { printf("klavye: G/Ç izni yok (%ld). Bu program sürücü olarak başlatılmalı.\n", err); return 1; }
-    mouse_init();
-    while (io_in8(0x64) & 1) io_in8(0x60);       /* bekleyen eski baytlari temizle */
-    last_buttons = -1;
-    if ((err = irq_bind(1, port)) < 0) { printf("klavye: kesme bağlanamadı (%ld)\n", err); return 1; }
-    if (mouse_ok && irq_bind(12, port) < 0) mouse_ok = false;
-    read_hardware();
+    /* Yeni bilgisayarlarin cogunda PS/2 denetleyicisi yoktur: durum yazmaci hep 0xFF okunur.
+     * O zaman sadece USB klavye ve faresinden gelen girdiyi dagitiriz. */
+    bool ps2 = err != 0xFF;
+    if (ps2) {
+        mouse_init();
+        drain();                                 /* bekleyen eski baytlari temizle */
+        last_buttons = -1;
+        if ((err = irq_bind(1, port)) < 0) { printf("klavye: kesme bağlanamadı (%ld)\n", err); return 1; }
+        if (mouse_ok && irq_bind(12, port) < 0) mouse_ok = false;
+        read_hardware();
+    }
     if ((err = name_register("klavye", port)) < 0) { printf("klavye: isim kaydı başarısız (%ld)\n", err); return 1; }
     if (mouse_ok) name_register("fare", port);
-    else printf("klavye: fare bulunamadı\n");
+    else if (ps2) printf("klavye: fare bulunamadı\n");
+    else printf("klavye: PS/2 denetleyicisi yok (USB klavye kullanılabilir)\n");
 
     for (;;) {
         struct ipc_msg m;
@@ -279,6 +285,18 @@ int main(void) {
             m.cap = -1;
             struct ipc_msg r; msg_init(&r, KBD_INTR);
             ipc_reply(&m, &r);
+            break;
+        }
+        /* USB surucusunden gelen girdi: tuslar PS/2 tarama kodu olarak gelir, ayni yoldan gecer */
+        case KBD_INJECT_SCANCODES:
+            for (int i = 0; i < (int)m.arg[1] && i < 8; i++) handle_scancode((uint8_t)(m.arg[0] >> (8 * i)));
+            break;
+        case KBD_INJECT_MOUSE:
+        case KBD_INJECT_TABLET: {
+            struct ipc_msg e;
+            msg_init(&e, m.type == KBD_INJECT_MOUSE ? MOUSE_EVENT : MOUSE_ABS_EVENT);
+            for (int i = 0; i < 4; i++) e.arg[i] = m.arg[i];
+            send_event(&e);
             break;
         }
         case KBD_TEST_CRASH:
