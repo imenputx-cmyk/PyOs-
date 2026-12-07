@@ -66,8 +66,45 @@ int net_parse_ip(const char *s, uint32_t *ip) {
     return 0;
 }
 
+/* /sistem/hosts: elle verilen adlar (Unix'teki /etc/hosts gibi). Her satir:
+ *   10.0.2.2   deneme.pyos  diger-ad      (# ile baslayan satirlar aciklama) */
+static bool hosts_lookup(const char *host, uint32_t *ip) {
+    int fd = open("/sistem/hosts", O_RDONLY);
+    if (fd < 0) return false;
+    static char text[4096];
+    long n = read(fd, text, sizeof text - 1);
+    close(fd);
+    if (n <= 0) return false;
+    text[n] = '\0';
+    size_t hl = strlen(host);
+    for (char *line = text; line && *line; ) {
+        char *next = strchr(line, '\n');
+        if (next) *next++ = '\0';
+        char *p = line, *word[8];
+        int nw = 0;
+        while (nw < 8) {                         /* bosluklarla ayrilmis sozcukler */
+            while (*p == ' ' || *p == '\t' || *p == '\r') p++;
+            if (!*p || *p == '#') break;
+            word[nw++] = p;
+            while (*p && *p != ' ' && *p != '\t' && *p != '\r' && *p != '#') p++;
+            bool comment = *p == '#';
+            if (*p) *p++ = '\0';
+            if (comment) break;
+        }
+        uint32_t addr;
+        for (int i = 1; i < nw; i++)
+            if (strlen(word[i]) == hl && !memcmp(word[i], host, hl) && net_parse_ip(word[0], &addr) == 0) {
+                *ip = addr;
+                return true;
+            }
+        line = next;
+    }
+    return false;
+}
+
 int net_resolve(const char *host, uint32_t *ip) {
     if (net_parse_ip(host, ip) == 0) return 0;
+    if (hosts_lookup(host, ip)) return 0;
     int err = connect_server();
     if (err < 0) return err;
     struct ipc_msg m, r;

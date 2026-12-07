@@ -6,6 +6,7 @@
  *   3. asagidaki "istek" (request) yapilarini okuyup cevaplarini doldurur,
  *   4. kmain() fonksiyonumuzu cagirir.
  */
+#include <random.h>
 #include <stdint.h>
 #include <stddef.h>
 #include <limine.h>
@@ -164,6 +165,7 @@ void kmain(void) {
     modules_init(module_request.response);
     klog(LOG_OK, "Zamanlayıcı, sistem çağrıları ve IPC hazır, %lu program yüklü", module_count());
     rtc_init();
+    entropy_init();
     pci_init();
     klog(LOG_OK, "PCI veri yolunda %lu aygıt bulundu", pci_count());
 

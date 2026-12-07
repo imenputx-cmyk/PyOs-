@@ -52,6 +52,8 @@
 
 /* ---- Eksikler ---- */
 #define SYS_KILL         38   /* (surec numarasi): alt sureci (ya da kendini) durdur; cikis kodu 130 */
+#define SYS_ENTROPY      40   /* (tampon, bayt <= 256): rastgelelik havuzundan tohum (kesme
+                                 zamanlari + varsa RDRAND/RDSEED); sifreleme ureteclerini tohumlamak icin */
 #define SYS_FB_MODE      39   /* (gen., yuk.): ekran cozunurlugunu degistir (sadece ekrani tutan surec);
                                  sonra SYS_FB_INFO + SYS_FB_MAP ile yeni ekran bellegi alinir */
 

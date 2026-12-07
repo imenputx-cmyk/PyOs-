@@ -69,7 +69,7 @@ static uint16_t le16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
 
 static int play_wav(const char *path) {
     int fd = open(path, O_RDONLY);
-    if (fd < 0) { printf("cal: %s: %s\n", path, strerror(-fd)); return 1; }
+    if (fd < 0) { printf("cal: %s: %s\n", path, strerror(errno)); return 1; }
     uint8_t h[12];
     if (read(fd, h, 12) != 12 || memcmp(h, "RIFF", 4) || memcmp(h + 8, "WAVE", 4)) {
         printf("cal: %s: WAV dosyası değil\n", path); close(fd); return 1;

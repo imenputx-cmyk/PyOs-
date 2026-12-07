@@ -72,6 +72,7 @@ static inline long  mem_phys(int h, size_t off)        { return syscall3(SYS_MEM
 static inline int  irq_bind(int irq, int h)           { return (int)syscall3(SYS_IRQ_BIND, irq, h, 0); }
 static inline long io_in8(uint16_t port)              { return syscall3(SYS_IO_IN, port, 1, 0); }
 static inline long io_out8(uint16_t port, uint8_t v)  { return syscall3(SYS_IO_OUT, port, 1, v); }
+static inline long entropy(void *buf, size_t len)    { return syscall3(SYS_ENTROPY, (long)buf, (long)len, 0); }
 static inline void *mmio_map(uint64_t phys, size_t size) { return (void *)syscall3(SYS_MMIO_MAP, (long)phys, (long)size, 0); }
 static inline int  pci_info(struct pci_info *out)     { return (int)syscall3(SYS_PCI_INFO, (long)out, 0, 0); }
 static inline long pci_read(int off, int width)       { return syscall3(SYS_PCI_READ, off, width, 0); }

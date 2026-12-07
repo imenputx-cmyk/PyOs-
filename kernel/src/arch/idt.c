@@ -1,3 +1,4 @@
+#include <random.h>
 #include <interrupts.h>
 #include <gdt.h>
 #include <pic.h>
@@ -107,6 +108,7 @@ static struct regs *dispatch(struct regs *r) {
     } else if (v >= 32 && v != VEC_SYSCALL && v != VEC_YIELD && v != VEC_SPURIOUS) {
         lapic_eoi();
     }
+    if (v >= 32 && v != VEC_SYSCALL && v != VEC_YIELD) entropy_add(v);   /* kesme zamani: rastgelelik */
 
     if (handlers[v]) return handlers[v](r);
     if (v < 32) {

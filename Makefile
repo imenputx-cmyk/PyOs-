@@ -103,7 +103,30 @@ $(BUILD)/bin/ag: $(BUILD)/user/programs/ag.o $(LWIP_OBJS) $(USER_LIB_OBJS) users
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $< $(LWIP_OBJS) $(USER_LIB_OBJS) -o $@
 
+# HTTPS (indir): TLS icin BearSSL kutuphanesi (third_party/bearssl, MIT lisansli).
+# Isletim sistemine bagli kisimlari kapali: rastgelelik SYS_ENTROPY'den, saat SYS_TIME'dan.
+BEARSSL_SRCS   := $(shell find third_party/bearssl/src -name '*.c')
+BEARSSL_OBJS   := $(patsubst third_party/bearssl/src/%.c,$(BUILD)/bearssl/%.o,$(BEARSSL_SRCS))
+BEARSSL_INC    := -Ithird_party/bearssl/inc
+BEARSSL_LIB    := $(BUILD)/bearssl/libbearssl.a
+
+$(BUILD)/bearssl/%.o: third_party/bearssl/src/%.c
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(BEARSSL_INC) -Ithird_party/bearssl/src -DBR_USE_URANDOM=0 -DBR_USE_UNIX_TIME=0 \
+	    -Wno-unused-parameter -Wno-sign-compare -c $< -o $@
+
+$(BEARSSL_LIB): $(BEARSSL_OBJS)
+	rm -f $@
+	ar rcs $@ $^
+
+$(BUILD)/user/programs/indir.o: USER_CFLAGS += $(BEARSSL_INC)
+
+$(BUILD)/bin/indir: $(BUILD)/user/programs/indir.o $(BEARSSL_LIB) $(USER_LIB_OBJS) userspace/user.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $< $(USER_LIB_OBJS) $(BEARSSL_LIB) -o $@
+
 -include $(wildcard $(BUILD)/user/*/*.d)
+-include $(shell find $(BUILD)/bearssl -name '*.d' 2>/dev/null)
 
 # Limine bootloader'i ilk derlemede otomatik indirilir
 limine/limine:
@@ -143,8 +166,12 @@ $(SAMPLE_WAV): tools/ornek_ses.py
 	@mkdir -p $(BUILD)
 	python3 tools/ornek_ses.py $@
 
+# HTTPS icin guvenilen kok sertifikalar: derleyen bilgisayarinkiler kopyalanir (depoda tutulmaz)
+CA_BUNDLE ?= $(firstword $(wildcard /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt /etc/ssl/cert.pem))
+
 $(DISK): $(USER_PROGRAMS) $(shell find disk -type f) tools/mkdisk.py $(SAMPLE_WAV)
-	python3 tools/mkdisk.py $@ $(DISK_SIZE) disk $(USER_PROGRAMS) "/müzik/neşeye-övgü.wav=$(SAMPLE_WAV)"
+	python3 tools/mkdisk.py $@ $(DISK_SIZE) disk $(USER_PROGRAMS) "/müzik/neşeye-övgü.wav=$(SAMPLE_WAV)" \
+	    $(if $(CA_BUNDLE),"/sistem/sertifikalar.pem=$(CA_BUNDLE)")
 
 disk: $(DISK)
 
@@ -187,6 +214,11 @@ TEST_A7_QEMU := --qemu=-machine --qemu=i8042=off \
     --qemu=-device --qemu=usb-storage,drive=usbdisk,bus=xhci.0 \
     --qemu=-audiodev --qemu=wav,id=ses0,path=$(BUILD)/test-ses.wav \
     --qemu=-device --qemu=ich9-intel-hda --qemu=-device --qemu=hda-output,audiodev=ses0
+
+TEST_TLS := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test\n{bekle:8000}mkdir -p /sistem\n\
+echo 10.0.2.2 deneme.pyos > /sistem/hosts\nindir -ca /disk1/ca.pem https://deneme.pyos:8443/selam.txt -\n{bekle:4000}\
+indir -ca /disk1/yanlis.pem https://deneme.pyos:8443/selam.txt -\n{bekle:3000}\
+indir -ca /disk1/ca.pem https://10.0.2.2:8443/selam.txt -\n{bekle:3000}indir https://deneme.pyos:8443/selam.txt -\n{bekle:4000}
 
 TEST_FIX := {tuş:ctrl-alt-t}{bekle:1500}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}bekle -y 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}\
 echo gui-ctrlc-tamam > /t5.txt\nls /disk1 > /t6.txt\ncat /disk1/merhaba.txt > /t7.txt\ndf > /t8.txt\n\
@@ -237,11 +269,12 @@ test: $(ISO) $(DISK)
 	LABEL=NVME python3 tools/mkdisk.py $(BUILD)/test-nvme.img $(DISK_SIZE) $(BUILD)/disk-nvme
 	LABEL=USBBELLEK python3 tools/mkdisk.py $(BUILD)/test-usb.img $(DISK_SIZE) $(BUILD)/disk-usb
 	rm -f $(BUILD)/test-ses.wav
-	timeout 150 python3 tools/yanki_sunucu.py 140 & \
-	timeout 150 python3 -m http.server 8123 --bind 127.0.0.1 --directory $(BUILD)/www > /dev/null 2>&1 & \
+	timeout 150 python3 tools/yanki_sunucu.py 140 & Y=$$!; \
+	timeout 150 python3 -m http.server 8123 --bind 127.0.0.1 --directory $(BUILD)/www > /dev/null 2>&1 & H=$$!; \
 	sleep 1; \
 	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-a7.png --disk $(BUILD)/test-disk.img --nvme $(BUILD)/test-nvme.img \
 	    --smp 4 --settle 3 --wait "masaüstü hazır" $(TEST_A7_QEMU) --type "$(TEST_A7)" > $(BUILD)/test-a7.log; \
+	kill $$Y $$H 2>/dev/null; \
 	grep -q "klavye: PS/2 denetleyicisi yok" $(BUILD)/test-a7.log && grep -q "usb: klavye:" $(BUILD)/test-a7.log \
 	    && grep -q "nvme: disk1:" $(BUILD)/test-a7.log && grep -q "usb: disk2:" $(BUILD)/test-a7.log \
 	    && grep -q '"USBBELLEK" /disk2' $(BUILD)/test-a7.log && grep -q "oturum kapatıldı" $(BUILD)/test-a7.log \
@@ -254,13 +287,32 @@ test: $(ISO) $(DISK)
 	    && dd if=$(BUILD)/test-nvme.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && echo "TEST 4 BASARILI ($(BUILD)/test-a7.png)" || (echo "TEST 4 BASARISIZ ($(BUILD)/test-a7.log)"; exit 1)
-	@# TEST 5: Realtek RTL8139 ag karti (yoklamali surucu)
+	@# TEST 5: Realtek RTL8139 ag karti (yoklamali surucu) ve HTTPS: kendi kok sertifikamiz,
+	@# "deneme.pyos" adina sertifikali yerel HTTPS sunucusu. Dogru kokle iner; baska kokle,
+	@# adres yerine IP ile ya da bilgisayarin kokleriyle (/sistem/sertifikalar.pem) reddedilir.
 	cp $(DISK) $(BUILD)/test-disk.img
-	timeout 90 python3 tools/yanki_sunucu.py 80 & \
+	mkdir -p $(BUILD)/tls $(BUILD)/disk-tls
+	cd $(BUILD)/tls && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 \
+	    -subj "/CN=PyOs Deneme Koku" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null \
+	    && openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout yanlis.key -out yanlis.pem \
+	       -days 30 -subj "/CN=Baska Kok" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null \
+	    && openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout srv.key -out srv.csr \
+	       -subj "/CN=deneme.pyos" 2>/dev/null \
+	    && printf "subjectAltName=DNS:deneme.pyos\nextendedKeyUsage=serverAuth\n" > ext.cnf \
+	    && openssl x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out srv.pem -days 10 \
+	       -extfile ext.cnf 2>/dev/null \
+	    && cat srv.pem ca.pem > zincir.pem && cp ca.pem yanlis.pem ../disk-tls/
+	LABEL=SERTIFIKA python3 tools/mkdisk.py $(BUILD)/test-tls.img $(DISK_SIZE) $(BUILD)/disk-tls
+	timeout 120 python3 tools/yanki_sunucu.py 110 & Y=$$!; \
+	timeout 120 python3 tools/https_sunucu.py $(BUILD)/www $(BUILD)/tls/zincir.pem $(BUILD)/tls/srv.key 8443 > /dev/null 2>&1 & H=$$!; \
 	sleep 1; \
-	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-rtl.png --disk $(BUILD)/test-disk.img --smp 4 --settle 3 \
-	    --wait "masaüstü hazır" --qemu=-nic --qemu=user,model=rtl8139 \
-	    --type "{git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test\n{bekle:8000}" > $(BUILD)/test-rtl.log; \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-rtl.png --disk $(BUILD)/test-disk.img --disk2 $(BUILD)/test-tls.img \
+	    --smp 4 --settle 3 --wait "masaüstü hazır" --qemu=-nic --qemu=user,model=rtl8139 --type "$(TEST_TLS)" > $(BUILD)/test-rtl.log; \
+	kill $$Y $$H 2>/dev/null; \
 	grep -q "rtl8139: Realtek RTL8139" $(BUILD)/test-rtl.log && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-rtl.log \
+	    && grep -q "^agdan usb bellege merhaba" $(BUILD)/test-rtl.log \
+	    && grep -q "güvenilir bir köke bağlanmıyor" $(BUILD)/test-rtl.log \
+	    && grep -q "sertifika bu adrese ait değil" $(BUILD)/test-rtl.log \
+	    && [ "$$(grep -c 'güvenilir bir köke bağlanmıyor' $(BUILD)/test-rtl.log)" -ge $(if $(CA_BUNDLE),2,1) ] \
 	    && ! grep -q "çöktü" $(BUILD)/test-rtl.log \
 	    && echo "TEST 5 BASARILI ($(BUILD)/test-rtl.png)" || (echo "TEST 5 BASARISIZ ($(BUILD)/test-rtl.log)"; exit 1)

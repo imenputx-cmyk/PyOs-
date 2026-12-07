@@ -19,6 +19,7 @@
 #include <heap.h>
 #include <rtc.h>
 #include <fb.h>
+#include <random.h>
 
 static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len) {
     if (fd != 1 && fd != 2) return -E_BADF;
@@ -196,6 +197,13 @@ static int64_t sys_mem_size(int64_t h) {
     return r;
 }
 
+static int64_t sys_entropy(uint64_t ubuf, uint64_t len) {
+    uint8_t tmp[ENTROPY_MAX];
+    if (len > ENTROPY_MAX) len = ENTROPY_MAX;
+    size_t n = entropy_get(tmp, len);
+    return copy_to_user(ubuf, tmp, n) ? (int64_t)n : -E_FAULT;
+}
+
 static int64_t sys_fb_info(uint64_t ubuf) {
     struct fb_info in = { fb_width(), fb_height(), fb_stride(), 32 };
     return copy_to_user(ubuf, &in, sizeof in) ? 0 : -E_FAULT;
@@ -309,6 +317,7 @@ static struct regs *on_syscall(struct regs *r) {
     case SYS_IRQ_BIND_MSI: r->rax = sys_irq_bind_msi((int64_t)a1); break;
     case SYS_PROC_ALIVE:   r->rax = process_alive(a1); break;
     case SYS_TIME:         r->rax = (uint64_t)rtc_now(); break;
+    case SYS_ENTROPY:      r->rax = sys_entropy(a1, a2); break;
     case SYS_TIMER:        r->rax = ipc_timer_set(&process_current()->handles, (int)a1, a2, a3); break;
     case SYS_FB_INFO:      r->rax = sys_fb_info(a1); break;
     case SYS_FB_MAP:       r->rax = process_map_fb(process_current()); break;
