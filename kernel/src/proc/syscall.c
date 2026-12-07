@@ -18,6 +18,7 @@
 #include <smp.h>
 #include <heap.h>
 #include <rtc.h>
+#include <fb.h>
 
 static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len) {
     if (fd != 1 && fd != 2) return -E_BADF;
@@ -195,6 +196,11 @@ static int64_t sys_mem_size(int64_t h) {
     return r;
 }
 
+static int64_t sys_fb_info(uint64_t ubuf) {
+    struct fb_info in = { fb_width(), fb_height(), fb_stride(), 32 };
+    return copy_to_user(ubuf, &in, sizeof in) ? 0 : -E_FAULT;
+}
+
 /* ---- PCI aygiti (sadece surucuye verilen) ---- */
 static int64_t sys_mmio_map(uint64_t phys, uint64_t size) {
     struct process *p = process_current();
@@ -300,6 +306,9 @@ static struct regs *on_syscall(struct regs *r) {
     case SYS_IRQ_BIND_MSI: r->rax = sys_irq_bind_msi((int64_t)a1); break;
     case SYS_PROC_ALIVE:   r->rax = process_alive(a1); break;
     case SYS_TIME:         r->rax = (uint64_t)rtc_now(); break;
+    case SYS_TIMER:        r->rax = ipc_timer_set(&process_current()->handles, (int)a1, a2, a3); break;
+    case SYS_FB_INFO:      r->rax = sys_fb_info(a1); break;
+    case SYS_FB_MAP:       r->rax = process_map_fb(process_current()); break;
     default:            r->rax = (uint64_t)-E_NOSYS; break;
     }
     interrupts_disable();

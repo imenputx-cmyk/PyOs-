@@ -767,7 +767,7 @@ static int file_truncate(struct ofile *f, uint64_t size) {
 
 /* ================= Istemciler ================= */
 
-#define MAX_CLIENTS 16
+#define MAX_CLIENTS 48              /* ayni anda dosya kullanan surec */
 static struct { uint64_t pid; int handle; uint8_t *va; } clients[MAX_CLIENTS];
 
 static uint8_t *client_buf(uint64_t pid) {
@@ -778,10 +778,16 @@ static uint8_t *client_buf(uint64_t pid) {
 static long attach(uint64_t pid, int h) {
     if (h < 0) return -E_BADF;
     if (mem_size(h) < FS_BUFFER_SIZE) { handle_close(h); return -E_INVAL; }
+    /* Biten sureclerin tamponlarini birak (paylasilan bellek ancak boylece geri doner) */
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].pid && clients[i].pid != pid && !proc_alive((long)clients[i].pid)) {
+            mem_unmap(clients[i].va);
+            handle_close(clients[i].handle);
+            clients[i].pid = 0;
+        }
     int slot = -1;
     for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (clients[i].pid == pid) slot = i;
     for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (!clients[i].pid) slot = i;
-    for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (!proc_alive((long)clients[i].pid)) slot = i;
     if (slot < 0) { handle_close(h); return -E_MFILE; }
     if (clients[slot].pid) { mem_unmap(clients[slot].va); handle_close(clients[slot].handle); }
     clients[slot].pid = 0;

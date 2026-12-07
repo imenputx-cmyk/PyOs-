@@ -45,8 +45,15 @@
 #define SYS_PROC_ALIVE   33   /* (surec numarasi) -> 1 calisiyor, 0 bitti   */
 #define SYS_TIME         34   /* -> Unix zamani (saniye, UTC)               */
 
+/* ---- 6. asama: masaustu ---- */
+#define SYS_TIMER        35   /* (tutamak, ms, tekrar_ms): ms sonra porta IPC_TYPE_TIMER (0 = iptal) */
+#define SYS_FB_INFO      36   /* (struct fb_info*) ekran boyutu             */
+#define SYS_FB_MAP       37   /* -> ekran belleginin adresi (sadece izinli surec; konsol cizmeyi birakir) */
+
 #define MEM_CONTIGUOUS   1    /* fiziksel olarak art arda sayfalar (DMA icin) */
 #define SPAWN_ARGS_MAX   2048 /* arguman + ortam blogunun en buyuk boyutu */
+
+struct fb_info { uint32_t width, height, pitch, bpp; };   /* pitch: satir basina bayt */
 
 /* SYS_SPAWN_ELF istegi. args: "ad\0arg1\0...\0" [+ "\0" + "AD=DEGER\0..."] */
 struct spawn_req {

@@ -1,4 +1,6 @@
 #include <process.h>
+#include <fb.h>
+#include <console.h>
 #include <sched.h>
 #include <elf.h>
 #include <vmm.h>
@@ -34,6 +36,8 @@ static void unmap_pages(struct process *p, struct mapping *m) {
     if (m->obj) memobj_unref(m->obj);
 }
 
+static uint64_t fb_owner;          /* ekrani tutan surec (0 = konsol) */
+
 static void destroy(struct process *p) {
     spin_lock_irqsave(&lock);
     for (struct process **pp = &processes; *pp; pp = &(*pp)->next)
@@ -50,6 +54,8 @@ static void destroy(struct process *p) {
     }
     vmm_destroy_user_space(p->pml4);
     uint64_t pid = p->pid;
+    if (__atomic_compare_exchange_n(&fb_owner, &pid, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        screen_restore();                  /* ekrani tutan surec gitti: konsolu geri ciz */
     int code = p->exit_code;
     kfree(p);
 
@@ -130,6 +136,17 @@ int64_t process_map_mmio(struct process *p, uint64_t phys, uint64_t size) {
     uint64_t pages = ALIGN_UP(size + off, PAGE_SIZE) / PAGE_SIZE;
     int64_t va = add_mapping(p, NULL, phys - off, pages, PTE_USER | PTE_WRITE | PTE_NOCACHE | PTE_NX);
     return va < 0 ? va : va + (int64_t)off;
+}
+
+int64_t process_map_fb(struct process *p) {
+    if (!p->perms.fb) return -E_PERM;
+    uint64_t none = 0;
+    if (!__atomic_compare_exchange_n(&fb_owner, &none, p->pid, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
+        return -E_AGAIN;                   /* ekran zaten baskasinda */
+    int64_t va = process_map_mmio(p, fb_phys(), (uint64_t)fb_stride() * fb_height());
+    if (va < 0) { fb_owner = 0; return va; }
+    console_set_suspended(true);
+    return va;
 }
 
 int process_unmap(struct process *p, uint64_t va) {

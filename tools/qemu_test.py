@@ -7,7 +7,7 @@ gonderir ve ekran goruntusunu kaydeder.
 Ornek:
     python3 tools/qemu_test.py build/pyos.iso ekran.png --type "bilgi\\n{bekle}bellek\\n"
 """
-import argparse, os, socket, subprocess, sys, tempfile, time
+import argparse, os, re, socket, subprocess, sys, tempfile, time
 
 # Turkce Q'daki karakter -> QEMU tus adi (ABD klavyesindeki ayni fiziksel tus)
 TR_KEYS = {
@@ -38,6 +38,8 @@ def main():
     ap.add_argument('--settle', type=float, default=1.0, help='yazdiktan sonra beklenecek saniye')
     ap.add_argument('--disk', help='SATA diski olarak takilacak kalip (degistirilir!)')
     ap.add_argument('--uefi', help='UEFI aygit yazilimi (OVMF) dosyasi')
+    ap.add_argument('--screen-w', type=int, default=1280)
+    ap.add_argument('--screen-h', type=int, default=800)
     args = ap.parse_args()
 
     tmp = tempfile.mkdtemp()
@@ -56,13 +58,39 @@ def main():
             print("UYARI: acilis mesaji gelmedi", file=sys.stderr)
         s = socket.socket(socket.AF_UNIX); s.connect(mon); time.sleep(0.2)
         text = args.type.encode().decode('unicode_escape').encode('latin-1').decode('utf-8')
-        for tok, ch in (('{yukarı}', '\ue000'), ('{aşağı}', '\ue001'), ('{sol}', '\ue002'), ('{sağ}', '\ue003')):
-            text = text.replace(tok, ch)            # ok tuslari
-        # "{bekle}" yazilan yerde 1 saniye durulur (orn. surucu yeniden baslarken)
-        for part_i, part in enumerate(text.split('{bekle}')):
-            if part_i: time.sleep(1.0)
-            for ch in part:
-                s.sendall(f"sendkey {key_for(ch)}\n".encode()); time.sleep(0.04)
+        send = lambda cmd: (s.sendall((cmd + "\n").encode()), time.sleep(0.04))
+        pos = [args.screen_w // 2, args.screen_h // 2]   # pencere sunucusu imleci ortada baslatir
+        # Ozel isaretler: {bekle} 1 sn, {bekle:300} 300 ms, {yukarı} {aşağı} {sol} {sağ} oklar,
+        # {tuş:ctrl-alt-t} herhangi bir tus birlesimi, {git:x,y} imleci ekranda (x,y)'ye goturur,
+        # {tık} {çifttık} {sağtık} fare dugmeleri, {bas} ... {bırak} basili tutup surukleme.
+        for part in re.split(r'(\{[^}]*\})', text):
+            if not part: continue
+            if part.startswith('{') and part.endswith('}'):
+                tok = part[1:-1]
+                name, _, arg = tok.partition(':')
+                if name == 'bekle': time.sleep(int(arg) / 1000 if arg else 1.0)
+                elif name in ('yukarı', 'aşağı', 'sol', 'sağ'):
+                    send("sendkey " + {'yukarı': 'up', 'aşağı': 'down', 'sol': 'left', 'sağ': 'right'}[name])
+                elif name == 'tuş': send("sendkey " + arg)
+                elif name == 'git':
+                    x, y = (int(v) for v in arg.split(','))
+                    dx, dy = x - pos[0], y - pos[1]
+                    while dx or dy:                  # buyuk hareketleri parcala
+                        sx = max(-100, min(100, dx)); sy = max(-100, min(100, dy))
+                        send(f"mouse_move {sx} {sy}"); dx -= sx; dy -= sy
+                    pos[:] = [x, y]
+                    time.sleep(0.15)
+                elif name in ('tık', 'çifttık', 'sağtık'):
+                    button = 2 if name == 'sağtık' else 1
+                    for _ in range(2 if name == 'çifttık' else 1):
+                        send(f"mouse_button {button}"); time.sleep(0.05)
+                        send("mouse_button 0"); time.sleep(0.08)
+                    time.sleep(0.3)
+                elif name == 'bas': send("mouse_button 1"); time.sleep(0.15)
+                elif name == 'bırak': send("mouse_button 0"); time.sleep(0.3)
+                else: sys.exit(f"bilinmeyen isaret: {part}")
+                continue
+            for ch in part: send(f"sendkey {key_for(ch)}")
         time.sleep(args.settle)
         ppm = os.path.join(tmp, 'screen.ppm')
         s.sendall(f"screendump {ppm}\n".encode()); time.sleep(1.0)

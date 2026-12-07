@@ -23,8 +23,8 @@ struct service {
 
 static struct service services[] = {
     { .program = "isimler", .description = "isim sunucusu",   .opts = { .name_server = true } },
-    { .program = "klavye",  .description = "klavye sürücüsü",
-      .opts = { .io_base = 0x60, .io_count = 5, .irq_mask = 1u << 1 }, .restart = true },
+    { .program = "klavye",  .description = "klavye ve fare sürücüsü",
+      .opts = { .io_base = 0x60, .io_count = 5, .irq_mask = (1u << 1) | (1u << 12) }, .restart = true },
     { .program = "ahci",    .description = "SATA disk sürücüsü", .opts = { .dma = true }, .restart = true,
       .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_SATA, .pci_progif = PCI_PROGIF_AHCI },
     { .program = "dosya",   .description = "dosya sistemi (FAT32)", .restart = true },

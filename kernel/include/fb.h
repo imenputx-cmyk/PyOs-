@@ -10,6 +10,8 @@ struct limine_framebuffer;
 
 void     fb_init(struct limine_framebuffer *fb);
 uint32_t fb_width(void);
+uint32_t fb_stride(void);               /* bir satirin bayt uzunlugu */
+uint64_t fb_phys(void);                 /* ekran belleginin fiziksel adresi */
 uint32_t fb_height(void);
 void     fb_put_pixel(uint32_t x, uint32_t y, uint32_t color);
 void     fb_fill_rect(uint32_t x, uint32_t y, uint32_t w, uint32_t h, uint32_t color);

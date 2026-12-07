@@ -35,6 +35,13 @@ __attribute__((noreturn)) static inline void exit(int code) {
 static inline int  port_create(void)                  { return (int)syscall3(SYS_PORT_CREATE, 0, 0, 0); }
 static inline int  port_send(int h, const struct ipc_msg *m) { return (int)syscall3(SYS_PORT_SEND, h, (long)m, 0); }
 static inline int  port_recv(int h, struct ipc_msg *m)       { return (int)syscall3(SYS_PORT_RECV, h, (long)m, 0); }
+/* Beklemeden: kuyruk doluysa / mesaj yoksa hemen -E_AGAIN */
+static inline int  port_send_nb(int h, const struct ipc_msg *m) { return (int)syscall3(SYS_PORT_SEND, h, (long)m, IPC_NONBLOCK); }
+static inline int  port_recv_nb(int h, struct ipc_msg *m)       { return (int)syscall3(SYS_PORT_RECV, h, (long)m, IPC_NONBLOCK); }
+/* ms sonra (period > 0 ise her period ms'de bir) porta IPC_TYPE_TIMER mesaji. ms = 0: iptal */
+static inline int  timer_set(int h, uint64_t ms, uint64_t period) { return (int)syscall3(SYS_TIMER, h, (long)ms, (long)period); }
+static inline int  fb_info(struct fb_info *out)       { return (int)syscall3(SYS_FB_INFO, (long)out, 0, 0); }
+static inline void *fb_map(void)                      { return (void *)syscall3(SYS_FB_MAP, 0, 0, 0); }
 static inline int  port_call(int h, struct ipc_msg *m, int reply_h) { return (int)syscall3(SYS_PORT_CALL, h, (long)m, reply_h); }
 /* Sunucular icin: m'yi reply_h'ye cevap olarak gonder, sonra recv_h'den siradakini m'ye al. */
 static inline int  port_reply_wait(int reply_h, struct ipc_msg *m, int recv_h) {
@@ -123,6 +130,9 @@ const char *strerror(int e);
 /* PyOs'a ozel yardimcilar */
 int   fs_usage(struct fs_usage *u);                 /* disk boyutu ve bos alan */
 int   path_resolve(const char *path, char *out, size_t size);   /* mutlak, sade yol */
+/* Diskteki programi baslat. argv NULL ile biter; extra: "AD=DEGER" ekleri (NULL ile biter, NULL olabilir).
+ * Surec numarasi ya da -hata (errno da ayarlanir). */
+long  spawn_program(const char *path, char *const argv[], char *const extra[]);
 int   kbd_getkey(uint32_t *key, uint8_t *mods);     /* klavyeden bir tus (basilma) */
 
 void *malloc(size_t size);

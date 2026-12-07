@@ -2,6 +2,7 @@
 #include <font.h>
 #include <utf8.h>
 #include <limine.h>
+#include <mm.h>
 
 static uint8_t  *fb_addr;
 static uint32_t  fb_w, fb_h, fb_pitch;   /* pitch: bir satirin bayt cinsinden uzunlugu */
@@ -15,6 +16,8 @@ void fb_init(struct limine_framebuffer *fb) {
 
 uint32_t fb_width(void)  { return fb_w; }
 uint32_t fb_height(void) { return fb_h; }
+uint32_t fb_stride(void) { return fb_pitch; }
+uint64_t fb_phys(void)   { return virt_to_phys_hhdm(fb_addr); }
 
 void fb_put_pixel(uint32_t x, uint32_t y, uint32_t color) {
     if (x >= fb_w || y >= fb_h) return;

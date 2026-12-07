@@ -52,6 +52,10 @@ uint64_t ipc_irq_count(uint8_t irq);
 int  ipc_msi_alloc(void);
 int  ipc_msi_bind(struct handle_table *ht, int slot, int h);
 
+/* Zamanlayici: ms sonra (period > 0 ise sonra her period ms'de) porta IPC_TYPE_TIMER */
+int  ipc_timer_set(struct handle_table *ht, int h, uint64_t ms, uint64_t period);
+void ipc_timer_tick(uint64_t now);
+
 /* Cekirdek gorevleri icin istemci yardimcilari (kclient.c) */
 int  kipc_call(int h, struct ipc_msg *req, struct ipc_msg *resp);
 int  kname_lookup(const char *name);

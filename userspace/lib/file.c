@@ -8,6 +8,7 @@
 #include <pyos.h>
 #include <pyos/fs.h>
 #include <pyos/keyboard.h>
+#include <pyos/console.h>
 
 int errno;
 
@@ -142,11 +143,50 @@ int close(int fd) {
     return e < 0 ? (int)fail(e) : 0;
 }
 
+/* ---- Grafik terminal (KONSOL ortam degiskeni) ---- */
+
+static int term = -2;                 /* -2: henuz bakilmadi, -1: terminal yok */
+
+static int terminal(void) {
+    if (term != -2) return term;
+    term = -1;
+    const char *name = getenv("KONSOL");
+    if (name && *name) term = name_wait(name, 1000);
+    if (term < 0) term = -1;
+    return term;
+}
+
+static long terminal_write(const char *buf, size_t n) {
+    int t = terminal();
+    if (t < 0) return -1;
+    for (size_t done = 0; done < n; ) {
+        size_t chunk = n - done < IPC_DATA_MAX ? n - done : IPC_DATA_MAX;
+        /* UTF-8 karakteri ikiye bolme */
+        while (chunk < n - done && chunk > 1 && (buf[done + chunk] & 0xC0) == 0x80) chunk--;
+        struct ipc_msg m, r;
+        msg_init(&m, CON_WRITE);
+        memcpy(m.data, buf + done, chunk);
+        m.length = (uint32_t)chunk;
+        if (ipc_call(t, &m, &r) < 0) { handle_close(t); term = -1; return done ? (long)done : -1; }
+        done += chunk;
+    }
+    return (long)n;
+}
+
 /* ---- Klavye (fd 0) ---- */
 
 static int kbd = -1;
 
 int kbd_getkey(uint32_t *key, uint8_t *mods) {
+    int t = terminal();
+    if (t >= 0) {                                 /* pencerede calisiyoruz: tuslar terminalden */
+        struct ipc_msg m, r;
+        msg_init(&m, CON_READ_KEY);
+        if (ipc_call(t, &m, &r) < 0 || r.arg[0] < 0) return -E_IO;
+        *key = (uint32_t)r.arg[0];
+        if (mods) *mods = (uint8_t)r.arg[1];
+        return 0;
+    }
     for (int attempt = 0; attempt < 50; attempt++) {
         if (kbd < 0) kbd = name_wait("klavye", 2000);
         if (kbd < 0) { sleep_ms(100); continue; }
@@ -234,7 +274,10 @@ static int redirected_stdout(void) {
 long write(int fd, const void *buf, size_t n) {
     if (fd == 1 || fd == 2) {
         int r = fd == 1 ? redirected_stdout() : -1;
-        if (r < 0) return syscall3(SYS_WRITE, fd, (long)buf, (long)n);
+        if (r < 0) {
+            long w = terminal_write(buf, n);
+            return w >= 0 ? w : syscall3(SYS_WRITE, fd, (long)buf, (long)n);
+        }
         fd = r;
     }
     struct fdesc *f = fd_get(fd);

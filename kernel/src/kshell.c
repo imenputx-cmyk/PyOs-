@@ -175,6 +175,27 @@ static void cmd_shell(int argc, char **argv) {
     console_set_color(CONSOLE_TEXT);
 }
 
+/* masaüstü: pencere sunucusunu baslatir (ekrani o alir) ve bitmesini bekler.
+ * Oturum kapatilinca ya da cokerse cekirdek konsolu ekrani geri cizer. */
+static int start_desktop(void) {
+    const struct module *m = module_find("pencere");
+    if (!m) { klog(LOG_ERROR, "'pencere' programı bulunamadı"); return -2; }
+    const char *err = NULL;
+    static const char env[] = "pencere\0\0PWD=/\0";
+    struct spawn_opts opts = { .fb = true };
+    struct process *p = process_spawn(m->name, m->data, m->size, &opts, env, sizeof env, &err);
+    if (!p) { klog(LOG_ERROR, "masaüstü başlatılamadı: %s", err); return -2; }
+    int code = process_wait(p->pid);
+    console_set_color(CONSOLE_MUTED);
+    if (code == -1) kprintf("Masaüstü çöktü. ");
+    else kprintf("Masaüstü oturumu kapatıldı. ");
+    kprintf("Geri dönmek için: masaüstü\n");
+    console_set_color(CONSOLE_TEXT);
+    return code;
+}
+
+static void cmd_desktop(int argc, char **argv) { (void)argc; (void)argv; start_desktop(); }
+
 /* test-görev: cekirdek sayisinin iki kati hesaplama gorevi baslatir. Her gorev
  * hangi cekirdeklerde calistigini kaydeder: zamanlayici onlari dagitip tasir. */
 static volatile int tasks_left;
@@ -315,6 +336,7 @@ static const struct command commands[] = {
     { "servisler",       "Sürücüler, servisler ve isim kayıtları",      cmd_services },
     { "çalıştır",        "Program çalıştırır: çalıştır <ad> [ad...]",   cmd_run },
     { "kabuk",           "Kullanıcı kabuğunu (diskteki programlar) açar", cmd_shell },
+    { "masaüstü",        "Pencereli masaüstünü açar",                   cmd_desktop },
     { "temizle",         "Ekranı temizler (Ctrl+L)",                    cmd_clear },
     { "test-görev",      "Görevleri tüm çekirdeklere dağıtır",          cmd_tasktest },
     { "test-bellek",     "kmalloc/kfree testi",                         cmd_memtest },
@@ -461,6 +483,7 @@ void kshell_main(void *arg) {
     if (fs >= 0) {
         ipc_close(&kernel_handles, fs);
         kprintf("\n");
+        start_desktop();
         cmd_shell(0, NULL);
     } else {
         console_set_color(CONSOLE_MUTED);

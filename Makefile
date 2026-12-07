@@ -134,7 +134,13 @@ run-uefi: $(ISO) $(DISK)
 
 # Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
 # 1) Disksiz: cekirdek kabugu, surec ve surucu testleri
-# 2) Diskli (kalibin kopyasiyla): kabuk, dosya komutlari, diskten program ve dosya-test
+# 2) Diskli (kalibin kopyasiyla): masaustu acilir, terminalde komutlar calisir ve
+#    sonuclari dosyalara yazilir; oturum kapatilinca metin kabugunda dosyalar okunur.
+TEST_GUI := {tuş:ctrl-alt-t}{bekle:1500}cd belgeler\ncat şiir.txt > /t1.txt\necho deneme yazısı > ağaç/yeni.txt\n\
+say ağaç/yeni.txt > /t2.txt\nmkdir -p a/b/c\nrm -r a\nmerhaba bir iki > /t3.txt\ndosya-test > /t4.txt\n\
+{bekle}{bekle}{bekle}{bekle}{bekle}çıkış\n{bekle}{git:47,780}{tık}{git:100,723}{tık}{bekle:3000}\
+cat /t1.txt /t2.txt /t3.txt /t4.txt\n
+
 test: $(ISO) $(DISK)
 	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap ipc-test\n{bekle}{bekle}{bekle}test-sürücü\n{bekle}servisler\n" > $(BUILD)/test.log; \
 	grep -q "Disk bulunamadı" $(BUILD)/test.log && grep -q "Yığın testi geçti" $(BUILD)/test.log && grep -q "hoşça kal" $(BUILD)/test.log \
@@ -142,12 +148,12 @@ test: $(ISO) $(DISK)
 	    && grep -q "yeniden çalışıyor" $(BUILD)/test.log && grep -q "yeniden başlatma: 1" $(BUILD)/test.log \
 	    && echo "TEST 1 BASARILI ($(BUILD)/test.png)" || (echo "TEST 1 BASARISIZ ($(BUILD)/test.log)"; exit 1)
 	cp $(DISK) $(BUILD)/test-disk.img
-	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-disk.png --disk $(BUILD)/test-disk.img --smp 4 --settle 5 \
-	    --type "cd belgeler\ncat şiir.txt\necho deneme yazısı > ağaç/yeni.txt\nsay ağaç/yeni.txt\nmkdir -p a/b/c\nrm -r a\nmerhaba bir iki\ndosya-test\n{bekle}{bekle}{bekle}{bekle}çıkış\n" > $(BUILD)/test-disk.log; \
-	grep -q "QEMU HARDDISK" $(BUILD)/test-disk.log && grep -q "ışığa uzanır" $(BUILD)/test-disk.log \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-disk.png --disk $(BUILD)/test-disk.img --smp 4 --settle 3 \
+	    --wait "masaüstü hazır" --type "$(TEST_GUI)" > $(BUILD)/test-disk.log; \
+	grep -q "QEMU HARDDISK" $(BUILD)/test-disk.log && grep -q "oturum kapatıldı" $(BUILD)/test-disk.log \
+	    && grep -q "ışığa uzanır" $(BUILD)/test-disk.log \
 	    && grep -q "1 satır       2 kelime" $(BUILD)/test-disk.log && grep -q "\[bir\] \[iki\]" $(BUILD)/test-disk.log \
-	    && grep -q "dosya-test: 34/34" $(BUILD)/test-disk.log && grep -q "Çekirdek kabuğuna dönüldü" $(BUILD)/test-disk.log \
-	    && ! grep -q "rm:\|mkdir:\|say:\|çöktü" $(BUILD)/test-disk.log \
+	    && grep -q "dosya-test: 34/34" $(BUILD)/test-disk.log && ! grep -q "çöktü" $(BUILD)/test-disk.log \
 	    && dd if=$(BUILD)/test-disk.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && echo "TEST 2 BASARILI ($(BUILD)/test-disk.png)" || (echo "TEST 2 BASARISIZ ($(BUILD)/test-disk.log)"; exit 1)

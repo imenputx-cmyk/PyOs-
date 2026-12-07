@@ -23,6 +23,7 @@ struct spawn_opts {
     bool     name_server;           /* isim sunucusu mu (bootstrap alma hakki) */
     struct pci_device *pci;         /* yonettigi PCI aygiti (ayar alani, MMIO, MSI) */
     bool     dma;                   /* fiziksel adres ogrenebilir (DMA yapan suruculer) */
+    bool     fb;                    /* ekran bellegini alabilir (pencere sunucusu) */
 };
 
 /* Surecin adres alanina eslenmis bellek nesneleri ve aygit yazmaclari */
@@ -63,6 +64,7 @@ bool            process_exit_status(uint64_t pid, int *code);
 int64_t process_map_mem(struct process *p, struct memobj *obj);         /* adres ya da -hata */
 int64_t process_map_mmio(struct process *p, uint64_t phys, uint64_t size);
 int     process_unmap(struct process *p, uint64_t va);
+int64_t process_map_fb(struct process *p);   /* ekrani surece ver; surec bitince konsola doner */
 
 struct process_info { uint64_t pid; char name[32]; int handles; };
 size_t          process_snapshot(struct process_info *out, size_t max);

@@ -5,6 +5,7 @@
 #include <gdt.h>
 #include <apic.h>
 #include <timer.h>
+#include <ipc.h>
 #include <vmm.h>
 #include <pmm.h>
 #include <heap.h>
@@ -239,7 +240,7 @@ void sched_after_switch(void) {
 struct regs *sched_tick(struct regs *r) {
     struct cpu *c = this_cpu();
     c->ticks++;
-    if (c->id == 0) timer_tick();
+    if (c->id == 0) { timer_tick(); ipc_timer_tick(timer_ticks()); }
     if (!running || !c->current) return r;
 
     struct thread *cur = c->current;

@@ -2,18 +2,38 @@
 
 x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdekli bir masaüstü işletim sistemi.
 
-![Aşama 5: diskteki FAT32 dosya sistemi ve kullanıcı kabuğu](docs/ekran-asama5.png)
+![Aşama 6: masaüstü — dosya yöneticisi, terminal, Yılan oyunu](docs/ekran-asama6.png)
 
 Şu an çalışanlar:
 
-- **Disk ve dosyalar (aşama 5):**
+- **Masaüstü (aşama 6):**
+  - Disk varsa açılışta kendiliğinden başlar. `pencere` sunucusu ekranı çekirdekten devralır ve
+    tüm pencereleri kendisi çizer (gölgeler, başlık çubukları, duvar kâğıdı, görev çubuğu, saat).
+  - Pencereler fareyle taşınır, köşesinden boyutlandırılır, büyütülür, simge durumuna küçültülür.
+    Masaüstü simgelerine çift tıklanır, Başlat menüsünden program açılır.
+  - Programlar pencerelerini paylaşılan bellekte kendileri çizer; sunucu sadece değişen bölgeleri
+    ekrana kopyalar.
+  - Kısayollar: Ctrl+Alt+T terminal, Ctrl+Alt+D dosyalar, Ctrl+Alt+N Not Defteri, Ctrl+Alt+Y Yılan,
+    Alt+Tab pencereler arasında geçiş, Alt+F4 pencereyi kapatır.
+  - Başlat menüsündeki **Oturumu kapat**, tüm programları kapatıp metin konsoluna döner.
+- **Fare:** PS/2 fare (tekerlek dahil) `klavye` sürücüsünde çalışır.
+- **Uygulamalar:**
+  - `terminal`: renkli, Türkçe karakterli, 500 satır geçmişli terminal. İçinde `kabuk` çalışır.
+    Shift+PgUp/PgDn ya da tekerlekle geriye kaydırılır.
+  - `dosyalar`: dosya yöneticisi. Klasörlerde gezinme, yeni klasör, yeniden adlandırma, silme.
+    Programlara çift tıklayınca çalışır, metin dosyaları Not Defteri'nde açılır.
+  - `editor` (Not Defteri): satır numaralı metin düzenleyici, Ctrl+S ile kaydetme.
+  - `yilan`: Yılan oyunu. En yüksek puan diske kaydedilir.
+- **Zamanlayıcılar:** Programlar çekirdekten "her N ms'de bir mesaj gönder" isteyebilir
+  (imleç yanıp sönmesi, oyun, saat bunu kullanır).
+- **Disk ve dosyalar:**
   - PCI veri yolu taranır.
   - `ahci` SATA disk sürücüsü kullanıcı alanında çalışır. Diske DMA ile, MSI kesmeleriyle erişir
     (QEMU'da ~300 MiB/s okuma).
   - `dosya` sunucusu FAT32 okur ve yazar: uzun ve Türkçe dosya adları, klasörler, yeniden adlandırma.
   - Programlar POSIX'e benzer `open/read/write/lseek/stat/mkdir/opendir...` fonksiyonlarını kullanır.
 - **Kabuk (`kabuk`):**
-  - Açılışta disk varsa kendiliğinden başlar.
+  - Masaüstündeki terminalde çalışır; oturum kapatılınca metin konsolunda da açılır.
   - `ls`, `cd`, `cat`, `cp`, `mv`, `rm`, `mkdir`, `>` ve `>>` yönlendirme.
   - `/bin` klasöründeki programları argümanlarıyla diskten yükleyip çalıştırır.
   - Satır düzenleme, komut geçmişi (↑/↓) ve Tab ile tamamlama.
@@ -53,7 +73,7 @@ make        # çekirdeği, build/pyos.iso kalıbını ve build/disk.img diskini 
 make disk       # sadece disk kalıbını yeniden oluşturur (64 MiB, FAT32)
 make run        # QEMU'da 4 çekirdekle, diskle çalıştırır (BIOS); çekirdek mesajları terminalde görünür
 make run-uefi   # QEMU'da UEFI ile çalıştırır
-make test       # otomatik deneme: disksiz ve diskli açılış, programlar, kabuk, dosya testi
+make test       # otomatik deneme: disksiz açılış; diskle masaüstü, terminalde komutlar, oturumu kapatma
 make clean      # derleme çıktılarını siler
 ```
 
@@ -73,7 +93,7 @@ Diski sıfırlamak için `make disk` yazın.
 | `mkdir [-p]` (`klasör`), `touch` (`oluştur`) | Klasör ve boş dosya oluşturur |
 | `rm [-r]` (`sil`), `mv` (`taşı`), `cp` (`kopyala`) | Silme, taşıma/yeniden adlandırma, kopyalama |
 | `df` (`disk`), `date` (`tarih`) | Disk doluluğu, tarih ve saat (Türkiye saati) |
-| `clear` (`temizle`), `exit` (`çıkış`) | Ekranı temizler; çekirdek kabuğuna döner |
+| `clear` (`temizle`), `exit` (`çıkış`) | Ekranı temizler; kabuktan çıkar (terminalde pencereyi kapatır) |
 | `<program> [argüman...]` | `/bin/<program>` dosyasını çalıştırır, bitmesini bekler. Çıktısı da `>` ile dosyaya yönlendirilebilir |
 
 Tırnak içindeki boşluklar tek argüman sayılır: `mkdir "yeni klasör"`.
@@ -81,7 +101,8 @@ Tab adı tamamlar, ↑/↓ geçmişte gezinir, Ctrl+L ekranı temizler, Ctrl+C s
 
 ## Çekirdek kabuğu komutları
 
-Disk yoksa ya da kabuktan `çıkış` ile çıkılırsa çekirdeğin kendi deneme kabuğu açılır.
+Disk yoksa, ya da masaüstü oturumu kapatılıp metin kabuğundan da `çıkış` ile çıkılırsa çekirdeğin
+kendi deneme kabuğu açılır.
 
 | Komut | Ne yapar |
 |---|---|
@@ -93,7 +114,8 @@ Disk yoksa ya da kabuktan `çıkış` ile çıkılırsa çekirdeğin kendi denem
 | `süreçler` | Çalışan kullanıcı süreçleri |
 | `servisler` | Açılış servisleri, yeniden başlatma sayıları, isim sunucusundaki kayıtlar |
 | `çalıştır <ad> [ad...]` | Programları aynı anda çalıştırır ve bitmelerini bekler |
-| `kabuk` | Kullanıcı kabuğunu açar |
+| `masaüstü` | Masaüstünü (pencere sunucusunu) açar |
+| `kabuk` | Kullanıcı kabuğunu metin konsolunda açar |
 | `pci` | PCI aygıtlarının listesi |
 | `test-görev` | Çekirdek sayısının iki katı görevi tüm çekirdeklere dağıtır |
 | `test-bellek` | `kmalloc`/`kfree` testi |
@@ -116,16 +138,31 @@ Disk yoksa ya da kabuktan `çıkış` ile çıkılırsa çekirdeğin kendi denem
 | `say` | Dosyalardaki satır, kelime, harf ve bayt sayısı (Unix'teki `wc` gibi) |
 | `disk-bilgi` | Disk modeli, bölüm tablosu ve okuma hızı |
 | `dosya-test` | Dosya sistemini 34 adımda dener: Türkçe uzun adlar, büyük dosyalar, taşıma, silme |
+| `terminal` | Masaüstü terminali. `terminal /bin/program argüman` tek bir programı pencerede çalıştırır |
+| `dosyalar` | Dosya yöneticisi (Backspace üst klasör, F2 ad değiştir, Delete sil, Ctrl+N yeni klasör) |
+| `editor` | Not Defteri: `editor dosya.txt`. Ctrl+S kaydet, Ctrl+Q çık |
+| `yilan` | Yılan oyunu: oklar ya da W A S D, Boşluk başla, P duraklat |
 
 ## Servisler (`userspace/servers/`)
 
 | Servis | Ne yapar |
 |---|---|
 | `isimler` | İsim sunucusu: `klavye` gibi adları portlara bağlar |
-| `klavye` | PS/2 klavye sürücüsü (Türkçe Q). Kabuk tuşları ondan mesajla alır |
+| `klavye` | PS/2 klavye (Türkçe Q) ve fare sürücüsü. Olayları abone olan programa (masaüstünde `pencere`) mesajla gönderir |
+| `pencere` | Pencere sunucusu: ekranı devralır, pencereleri birleştirir, fare ve klavyeyi odaktaki pencereye iletir, görev çubuğu ve Başlat menüsü |
 | `ahci` | SATA disk sürücüsü. Çekirdek ona yalnızca kendi PCI aygıtının yazmaçlarını, DMA belleğini ve MSI kesmesini verir. `disk0` adıyla kaydolur |
 | `dosya` | FAT32 dosya sistemi sunucusu. `disk0`'ı kullanır, `dosya` adıyla kaydolur |
 | `yanki` | Gelen mesajı geri gönderen deneme sunucusu (`ipc-test` kullanır) |
+
+Masaüstü programı yazmak için `#include <gui.h>`:
+
+```c
+struct gui_window *w = gui_open("Merhaba", 400, 300, GUI_RESIZABLE);
+gfx_fill(&w->c, 0, 0, w->w, w->h, TH_BG);
+gfx_text(&w->c, 20, 20, "Merhaba dünya", TH_TEXT);
+gui_flush(w);
+for (;;) { struct gui_event ev; gui_wait(&ev); if (ev.type == GUI_EV_CLOSE) return 0; }
+```
 
 Yeni program eklemek için `userspace/programs/` klasörüne bir `.c` dosyası koymak yeterli.
 `make` onu derleyip ISO'ya ve diskin `/bin` klasörüne ekler. Kabukta adını yazınca çalışır.
@@ -161,9 +198,9 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 | `kernel/src/mm/` | Fiziksel bellek (`pmm`), sayfa tabloları (`vmm`), `kmalloc` (`heap`) |
 | `kernel/src/arch/pci.c` | PCI aygıtlarını bulma, MSI kesmesi ayarlama |
 | `kernel/src/mm/memobj.c` | Süreçler arasında paylaşılan bellek nesneleri (DMA için art arda sayfalar) |
-| `kernel/src/drivers/` | Konsol (ANSI renk kodlarıyla), ekran, font, seri port, saat (RTC) |
-| `common/` | Çekirdek ve programların ortak kodu: `snprintf`, `memcpy`, UTF-8, sistem çağrısı ve mesaj tanımları |
-| `userspace/lib/` | Programların kütüphanesi: başlangıç kodu (`crt0`), `printf`, `malloc`, dosya fonksiyonları (`file.c`), mesajlaşma |
+| `kernel/src/drivers/` | Konsol (ANSI renk kodlarıyla), ekran, seri port, saat (RTC) |
+| `common/` | Çekirdek ve programların ortak kodu: `snprintf`, `memcpy`, UTF-8, font, sistem çağrısı ve mesaj tanımları (`pyos/gui.h`, `pyos/console.h`...) |
+| `userspace/lib/` | Programların kütüphanesi: başlangıç kodu (`crt0`), `printf`, `malloc`, dosya fonksiyonları (`file.c`), program başlatma (`exec.c`), mesajlaşma, çizim (`gfx.c`) ve pencere (`gui.c`) kütüphaneleri |
 | `userspace/programs/` | Kullanıcı programları |
 | `userspace/servers/` | Sürücüler ve servisler (kullanıcı alanında) |
 | `disk/` | Diskin içeriği (kalıba kopyalanır) |
@@ -177,11 +214,14 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 - [x] **Aşama 3:** APIC, SMP (tüm çekirdekler), çok görevlilik, kullanıcı modu, sistem çağrıları
 - [x] **Aşama 4:** Mikroçekirdeğe geçiş: IPC, isim sunucusu, kullanıcı alanında sürücüler
 - [x] **Aşama 5:** AHCI disk, FAT32, kabuk
-- [ ] **Aşama 6:** Fare, pencere yöneticisi, terminal, dosya yöneticisi, editör, oyun
+- [x] **Aşama 6:** Fare, pencere yöneticisi, terminal, dosya yöneticisi, editör, oyun
 - [ ] **Aşama 7:** USB, NVMe, ses, ağ (lwIP)
 
 ### Bilinen eksikler
 
 - Ctrl+C, çalışan bir programı durdurmaz; sadece yazılan satırı iptal eder.
 - Yalnızca ilk SATA diski (`disk0`) kullanılır.
-- Görev değişiminde FPU/SSE yazmaçları henüz saklanmıyor. Programlar kayan noktalı sayı kullanmamalı.
+- Görev değişiminde FPU/SSE yazmaçları henüz saklanmıyor. Programlar kayan noktalı sayı kullanmamalı
+  (çizim kütüphanesi sadece tam sayı kullanır).
+- Pano (kopyala/yapıştır) ve Not Defteri'nde metin seçme yok.
+- Tek ekran çözünürlüğü: bootloader'ın verdiği çözünürlük kullanılır.
