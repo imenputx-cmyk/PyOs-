@@ -11,8 +11,9 @@
  * Surucu acilista kodegi tarar, her cikis ucundan geriye dogru bir DAC'a giden yolu
  * bulur ve yol uzerindeki her seyi acar (guc, ses duzeyi, sessizden cikarma).
  *
- * Programlar "ses" adiyla bulur (pyos/sound.h). Gelen ornekler 16 bit stereo'ya
- * cevrilip halkaya yazilir; halka bosaldikca sira bekleyen veriye gelir. */
+ * Programlar "ses" adiyla bulur (pyos/sound.h). Ayni anda birkac program ses
+ * calabilir: her birinin ornekleri 48 kHz 16 bit stereo'ya cevrilir (yeniden
+ * ornekleme), sonra hepsi toplanip (karistirilip) halkaya yazilir. */
 #include <pyos.h>
 #include <pyos/sound.h>
 
@@ -311,25 +312,26 @@ static bool init_controller(void) {
     return false;
 }
 
-/* ================= Akis ================= */
+/* ================= Akis =================
+ * Ses karti her zaman 48 kHz, 16 bit stereo calar. Ayni anda en fazla MAX_CLIENTS
+ * program ses verebilir: her programin kendi kuyrugu (FIFO) vardir. Gelen ornekler
+ * once 48 kHz stereo'ya cevrilip (gerekirse dogrusal aradegerleme ile yeniden
+ * orneklenip) kuyruga yazilir. Karistirici (commit) her 10 ms'de kuyruklardan birer
+ * cerceve alip toplar, sinirlar ve halkaya yazar. */
+#define OUT_RATE    48000
+#define OUT_FMT     (1u << 4 | 1u)       /* 48 kHz, 16 bit, 2 kanal */
+#define RING_FRAMES (RING_SIZE / 4)
+#define GUARD_F     256                  /* denetleyicinin onden okudugu kisim (cerceve) */
+#define LEAD_F      4096                 /* halkayi calinan yerin ~85 ms onune kadar doldur */
+#define FIFO_FRAMES 16384                /* program basina ~340 ms */
+#define MAX_CLIENTS 4
+
 static bool     running;
 static uint32_t last_lpib;
-static uint64_t played, written, data_end;
+static uint64_t played, committed;       /* cerceve olarak */
+static uint64_t stop_at;                 /* son akis kapandi: kart buraya kadar sessizlik calip durur */
 static long     last_progress;
 static int      volume = 100;
-static uint32_t in_ch, in_bits;
-
-static uint16_t rate_format(uint32_t rate) {
-    static const struct { uint32_t rate; uint16_t bits; } t[] = {
-        { 8000,  0 << 14 | 0 << 11 | 5 << 8 }, { 11025, 1 << 14 | 0 << 11 | 3 << 8 },
-        { 16000, 0 << 14 | 0 << 11 | 2 << 8 }, { 22050, 1 << 14 | 0 << 11 | 1 << 8 },
-        { 24000, 0 << 14 | 0 << 11 | 1 << 8 }, { 32000, 0 << 14 | 1 << 11 | 2 << 8 },
-        { 44100, 1 << 14 }, { 48000, 0 }, { 88200, 1 << 14 | 1 << 11 }, { 96000, 1 << 11 },
-    };
-    for (size_t i = 0; i < sizeof t / sizeof t[0]; i++)
-        if (t[i].rate == rate) return (uint16_t)(t[i].bits | 1u << 4 | 1u);   /* 16 bit, 2 kanal */
-    return 0xFFFF;
-}
 
 static void stream_stop(void) {
     if (!running) return;
@@ -339,8 +341,8 @@ static void stream_stop(void) {
     running = false;
 }
 
-static void stream_start(uint16_t fmt) {
-    stream_stop();
+static void stream_start(void) {
+    if (running) return;
     w8(sd_base + SD_CTL0, 1);                    /* akisi sifirla */
     for (int i = 0; i < 20 && !(r8(sd_base + SD_CTL0) & 1); i++) sleep_ms(1);
     w8(sd_base + SD_CTL0, 0);
@@ -354,16 +356,16 @@ static void stream_start(uint16_t fmt) {
     memset(dma + OFF_RING, 0, RING_SIZE);
     w32(sd_base + SD_CBL, RING_SIZE);
     w16(sd_base + SD_LVI, NBDL - 1);
-    w16(sd_base + SD_FMT, fmt);
+    w16(sd_base + SD_FMT, OUT_FMT);
     w32(sd_base + SD_BDPL, (uint32_t)(dma_phys + OFF_BDL));
     w32(sd_base + SD_BDPU, (uint32_t)((dma_phys + OFF_BDL) >> 32));
     w8(sd_base + SD_CTL2, (uint8_t)((r8(sd_base + SD_CTL2) & 0x0F) | STREAM_TAG << 4));
     for (int i = 0; i < ndacs; i++) {
         verb12(dacs[i], 0x706, STREAM_TAG << 4); /* bu DAC akis 1'i calsin */
-        verb4(dacs[i], 0x2, fmt);
+        verb4(dacs[i], 0x2, OUT_FMT);
     }
     w8(sd_base + SD_STS, 0x1C);
-    played = written = data_end = 0;
+    played = committed = 0;
     last_lpib = 0;
     last_progress = uptime_ms();
     w8(sd_base + SD_CTL0, 2);                    /* calistir */
@@ -374,56 +376,32 @@ static void update_played(void) {
     uint32_t lpib = r32(sd_base + SD_LPIB) % RING_SIZE;
     uint32_t delta = (lpib + RING_SIZE - last_lpib) % RING_SIZE;
     if (delta) last_progress = uptime_ms();
-    played += delta;
-    last_lpib = lpib;
-}
-
-/* in_ch/in_bits bicimindeki ornekleri 16 bit stereo'ya cevirip halkaya yaz */
-static void put_frames(const uint8_t *src, uint32_t frames) {
-    for (uint32_t i = 0; i < frames; i++) {
-        int32_t l, r;
-        if (in_bits == 16) {
-            l = (int16_t)(src[0] | src[1] << 8);
-            r = in_ch == 2 ? (int16_t)(src[2] | src[3] << 8) : l;
-        } else {
-            l = ((int32_t)src[0] - 128) << 8;
-            r = in_ch == 2 ? ((int32_t)src[1] - 128) << 8 : l;
-        }
-        src += in_ch * in_bits / 8;
-        int16_t *dst = (int16_t *)(dma + OFF_RING + written % RING_SIZE);
-        dst[0] = (int16_t)(l * volume / 100);
-        dst[1] = (int16_t)(r * volume / 100);
-        written += 4;
-    }
+    played += delta / 4;
+    last_lpib = lpib - lpib % 4;
 }
 
 /* ================= Istemciler ================= */
-struct client { uint64_t pid; int handle; uint8_t *va; uint64_t size; };
-static struct client clients[4];
-static uint64_t owner;
-
-static struct { bool active; struct ipc_msg req; const uint8_t *src; uint32_t len, done; } pend;
-static struct { bool active; struct ipc_msg req; } drain;
+struct client {
+    uint64_t pid;
+    int      handle;
+    uint8_t *va;
+    uint64_t size;
+    /* akis */
+    bool     open;
+    uint32_t ch, bits, fsize;
+    uint64_t step, frac;                 /* giris cercevesi / cikis cercevesi, 32.32 sabit nokta */
+    int32_t  prev[2], cur[2];            /* aradegerlemedeki iki komsu giris cercevesi */
+    int16_t  fifo[FIFO_FRAMES][2];
+    uint32_t head, count;
+    uint64_t last_out;                   /* son cercevesinin halkadaki yeri (+1) */
+    struct { bool active; struct ipc_msg req; uint32_t len, done; } pend;
+    struct { bool active; struct ipc_msg req; } drain;
+};
+static struct client clients[MAX_CLIENTS];
 
 static struct client *find_client(uint64_t pid) {
-    for (int i = 0; i < 4; i++) if (clients[i].pid == pid) return &clients[i];
+    for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].pid && clients[i].pid == pid) return &clients[i];
     return NULL;
-}
-
-static long attach(uint64_t pid, int h) {
-    if (h < 0) return -E_BADF;
-    long size = mem_size(h);
-    if (size <= 0) { handle_close(h); return -E_INVAL; }
-    struct client *c = find_client(pid);
-    if (!c) {
-        for (int i = 0; i < 4 && !c; i++) if (!clients[i].pid || !proc_alive((long)clients[i].pid)) c = &clients[i];
-        if (!c) { handle_close(h); return -E_BUSY; }
-    }
-    if (c->pid) { mem_unmap(c->va); handle_close(c->handle); c->pid = 0; }
-    void *va = mem_map(h);
-    if ((long)va < 0) { handle_close(h); return (long)va; }
-    *c = (struct client){ pid, h, va, (uint64_t)size };
-    return 0;
 }
 
 static void answer(struct ipc_msg *req, long value) {
@@ -433,57 +411,166 @@ static void answer(struct ipc_msg *req, long value) {
     ipc_reply(req, &r);
 }
 
-static void release(long code) {               /* calmayi birak; bekleyenlere cevap ver */
-    stream_stop();
-    if (pend.active) { answer(&pend.req, code); pend.active = false; }
-    if (drain.active) { answer(&drain.req, code); drain.active = false; }
-    owner = 0;
+static int open_streams(void) {
+    int n = 0;
+    for (int i = 0; i < MAX_CLIENTS; i++) n += clients[i].open;
+    return n;
 }
 
-/* Halkaya sigdigi kadar veri yaz; bekleyen istekleri bitir */
+/* Programin akisini kapat. code >= 0: bekleyen isteklere bu cevap verilir;
+ * code < 0 ve program olmusse cevap kapilari sadece kapatilir. */
+static void close_stream(struct client *c, long code, bool dead) {
+    if (c->pend.active) {
+        if (dead) handle_close(c->pend.req.reply); else answer(&c->pend.req, code);
+        c->pend.active = false;
+    }
+    if (c->drain.active) {
+        if (dead) handle_close(c->drain.req.reply); else answer(&c->drain.req, code);
+        c->drain.active = false;
+    }
+    c->open = false;
+    c->count = 0;
+    /* Karti hemen durdurma: kartin (ve QEMU'nun) tamponundaki son milisaniyeler de
+     * duyulsun, art arda calan sesler arasinda kart durup kalkmasin. */
+    if (!open_streams()) stop_at = committed + OUT_RATE / 5;
+}
+
+static void forget_client(struct client *c) {
+    close_stream(c, 0, true);
+    mem_unmap(c->va);
+    handle_close(c->handle);
+    c->pid = 0;
+}
+
+static long attach(uint64_t pid, int h) {
+    if (h < 0) return -E_BADF;
+    long size = mem_size(h);
+    if (size <= 0) { handle_close(h); return -E_INVAL; }
+    struct client *c = find_client(pid);
+    for (int i = 0; i < MAX_CLIENTS && !c; i++) {
+        if (clients[i].pid && !proc_alive((long)clients[i].pid)) forget_client(&clients[i]);
+        if (!clients[i].pid) c = &clients[i];
+    }
+    if (!c) { handle_close(h); return -E_BUSY; }   /* cok fazla program ses caliyor */
+    void *va = mem_map(h);
+    if ((long)va < 0) { handle_close(h); return (long)va; }
+    if (c->pid) { close_stream(c, -E_PIPE, false); mem_unmap(c->va); handle_close(c->handle); }
+    c->pid = pid; c->handle = h; c->va = va; c->size = (uint64_t)size;
+    c->open = false;
+    return 0;
+}
+
+static long open_stream(struct client *c, uint32_t rate, uint32_t ch, uint32_t bits) {
+    if (rate < 4000 || rate > 192000 || (ch != 1 && ch != 2) || (bits != 8 && bits != 16)) return -E_INVAL;
+    if (c->open) close_stream(c, -E_PIPE, false);
+    c->ch = ch; c->bits = bits; c->fsize = ch * bits / 8;
+    c->step = ((uint64_t)rate << 32) / OUT_RATE;
+    c->frac = 1ull << 32;                /* ilk cikis cercevesinden once bir giris cercevesi oku */
+    c->prev[0] = c->prev[1] = c->cur[0] = c->cur[1] = 0;
+    c->head = c->count = 0;
+    c->last_out = 0;
+    c->open = true;
+    stream_start();
+    return 0;
+}
+
+/* Bekleyen yazmadaki ornekleri 48 kHz stereo'ya cevirip programin kuyruguna koy */
+static void fill(struct client *c) {
+    if (!c->open || !c->pend.active) return;
+    const uint8_t *src = c->va;
+    uint32_t len = c->pend.len, done = c->pend.done;
+    while (c->count < FIFO_FRAMES) {
+        bool out_of_input = false;
+        while (c->frac >= 1ull << 32) {          /* bir sonraki giris cercevesine gec */
+            if (len - done < c->fsize) { out_of_input = true; break; }
+            const uint8_t *p = src + done;
+            int32_t l, r;
+            if (c->bits == 16) {
+                l = (int16_t)(p[0] | p[1] << 8);
+                r = c->ch == 2 ? (int16_t)(p[2] | p[3] << 8) : l;
+            } else {
+                l = ((int32_t)p[0] - 128) << 8;
+                r = c->ch == 2 ? ((int32_t)p[1] - 128) << 8 : l;
+            }
+            done += c->fsize;
+            c->prev[0] = c->cur[0]; c->prev[1] = c->cur[1];
+            c->cur[0] = l; c->cur[1] = r;
+            c->frac -= 1ull << 32;
+        }
+        if (out_of_input) break;
+        int32_t t = (int32_t)(c->frac >> 16);    /* 0..65535 */
+        int16_t *o = c->fifo[(c->head + c->count) % FIFO_FRAMES];
+        o[0] = (int16_t)(c->prev[0] + (int32_t)(((int64_t)(c->cur[0] - c->prev[0]) * t) >> 16));
+        o[1] = (int16_t)(c->prev[1] + (int32_t)(((int64_t)(c->cur[1] - c->prev[1]) * t) >> 16));
+        c->count++;
+        c->frac += c->step;
+    }
+    c->pend.done = done;
+    if (len - done < c->fsize) {                 /* hepsi kuyrukta: program yenisini hazirlayabilir */
+        answer(&c->pend.req, done);
+        c->pend.active = false;
+    }
+}
+
+/* Halkayi calinan yerin LEAD_F onune kadar karisimla doldur */
+static void commit(void) {
+    if (committed < played + GUARD_F) {          /* yetisemedik: araya sessizlik */
+        uint64_t to = played + GUARD_F;
+        if (to - committed > RING_FRAMES) committed = to - RING_FRAMES;
+        for (; committed < to; committed++) *(uint32_t *)(dma + OFF_RING + committed % RING_FRAMES * 4) = 0;
+    }
+    uint64_t target = played + LEAD_F;
+    for (; committed < target; committed++) {
+        int32_t l = 0, r = 0;
+        for (int i = 0; i < MAX_CLIENTS; i++) {
+            struct client *c = &clients[i];
+            if (!c->open || !c->count) continue;
+            l += c->fifo[c->head][0];
+            r += c->fifo[c->head][1];
+            c->head = (c->head + 1) % FIFO_FRAMES;
+            c->count--;
+            c->last_out = committed + 1;
+        }
+        l = l * volume / 100;
+        r = r * volume / 100;
+        if (l > 32767) l = 32767; else if (l < -32768) l = -32768;
+        if (r > 32767) r = 32767; else if (r < -32768) r = -32768;
+        int16_t *dst = (int16_t *)(dma + OFF_RING + committed % RING_FRAMES * 4);
+        dst[0] = (int16_t)l;
+        dst[1] = (int16_t)r;
+    }
+}
+
 static void pump(void) {
     if (!running) return;
     update_played();
-    if (written < played + 1024) {               /* yetisemedik: araya biraz sessizlik */
-        while (written < played + 1024) { *(uint32_t *)(dma + OFF_RING + written % RING_SIZE) = 0; written += 4; }
-    }
-    uint64_t limit = played + RING_SIZE - GUARD;
-    if (pend.active) {
-        uint32_t fsize = in_ch * in_bits / 8;
-        uint64_t room = limit > written ? (limit - written) / 4 : 0;   /* yazilabilecek cikis cercevesi */
-        uint32_t left = (pend.len - pend.done) / fsize;
-        uint32_t n = room < left ? (uint32_t)room : left;
-        if (n) {
-            put_frames(pend.src + pend.done, n);
-            pend.done += n * fsize;
-            data_end = written;
+    for (int i = 0; i < MAX_CLIENTS; i++) fill(&clients[i]);
+    commit();
+    bool waiting = false;
+    for (int i = 0; i < MAX_CLIENTS; i++) {
+        struct client *c = &clients[i];
+        fill(c);
+        if (c->drain.active && !c->pend.active && !c->count && played >= c->last_out) {
+            answer(&c->drain.req, 0);
+            c->drain.active = false;
         }
-        if (pend.len - pend.done < fsize) { answer(&pend.req, pend.done); pend.active = false; }
+        waiting |= c->pend.active || c->drain.active;
     }
-    if (!pend.active) {                          /* veri yoksa onu sessizlikle doldur */
-        uint64_t target = played + RING_SIZE / 2;
-        if (target > limit) target = limit;
-        while (written < target) { *(uint32_t *)(dma + OFF_RING + written % RING_SIZE) = 0; written += 4; }
-    }
-    if (drain.active && !pend.active && played >= data_end) {
-        stream_stop();
-        answer(&drain.req, 0);
-        drain.active = false;
-    }
-    if (running && (pend.active || drain.active) && uptime_ms() - last_progress > 2000) {
+    if (running && waiting && uptime_ms() - last_progress > 2000) {
         printf("ses: denetleyici çalmıyor (konum ilerlemiyor)\n");
-        release(-E_IO);
+        for (int i = 0; i < MAX_CLIENTS; i++) if (clients[i].open) close_stream(&clients[i], -E_IO, false);
+        stream_stop();
     }
+    if (running && !open_streams() && played >= stop_at) stream_stop();
 }
 
 static int main_port;
 static bool ticking;
 
 static void update_timer(void) {
-    bool want = running || owner;
-    if (want == ticking) return;
-    timer_set(main_port, want ? 10 : 0, want ? 10 : 0);
-    ticking = want;
+    if (running == ticking) return;
+    timer_set(main_port, running ? 10 : 0, running ? 10 : 0);
+    ticking = running;
 }
 
 static void handle(struct ipc_msg *m) {
@@ -491,46 +578,40 @@ static void handle(struct ipc_msg *m) {
     bool reply = true;
     struct ipc_msg resp;
     msg_init(&resp, m->type);
+    struct client *c = find_client(m->sender);
     switch (m->type) {
     case SND_INFO:
         msg_set_text(&resp, card_name);
         resp.arg[1] = volume;
+        resp.arg[2] = open_streams();
         break;
     case SND_ATTACH:
         r = attach(m->sender, m->cap);
         m->cap = IPC_NO_HANDLE;
         break;
-    case SND_OPEN: {
-        if (owner && owner != m->sender && proc_alive((long)owner)) { r = -E_BUSY; break; }
-        uint32_t rate = (uint32_t)m->arg[0], ch = (uint32_t)m->arg[1], bits = (uint32_t)m->arg[2];
-        uint16_t fmt = rate_format(rate);
-        if (fmt == 0xFFFF || (ch != 1 && ch != 2) || (bits != 8 && bits != 16)) { r = -E_INVAL; break; }
-        release(-E_PIPE);
-        owner = m->sender; in_ch = ch; in_bits = bits;
-        stream_start(fmt);
-        break;
-    }
-    case SND_WRITE: {
-        struct client *c = find_client(m->sender);
-        uint32_t len = (uint32_t)m->arg[0];
-        if (m->sender != owner || !running) { r = -E_BADF; break; }
+    case SND_OPEN:
         if (!c) { r = -E_BADF; break; }
+        r = open_stream(c, (uint32_t)m->arg[0], (uint32_t)m->arg[1], (uint32_t)m->arg[2]);
+        break;
+    case SND_WRITE: {
+        uint32_t len = (uint32_t)m->arg[0];
+        if (!c || !c->open) { r = -E_BADF; break; }
         if (len > c->size || len > SND_BUF_SIZE) { r = -E_INVAL; break; }
-        if (pend.active) { r = -E_BUSY; break; }
-        pend.active = true; pend.req = *m; pend.src = c->va; pend.len = len; pend.done = 0;
+        if (c->pend.active) { r = -E_BUSY; break; }
+        c->pend.active = true; c->pend.req = *m; c->pend.len = len; c->pend.done = 0;
         reply = false;
         pump();
         break;
     }
     case SND_DRAIN:
-        if (m->sender != owner || !running) { r = 0; break; }
-        if (drain.active) { r = -E_BUSY; break; }
-        drain.active = true; drain.req = *m;
+        if (!c || !c->open) { r = 0; break; }
+        if (c->drain.active) { r = -E_BUSY; break; }
+        c->drain.active = true; c->drain.req = *m;
         reply = false;
         pump();
         break;
     case SND_CLOSE:
-        if (m->sender == owner) release(-E_PIPE);
+        if (c && c->open) close_stream(c, -E_PIPE, false);
         break;
     case SND_VOLUME:
         if (m->arg[0] >= 0) volume = m->arg[0] > 100 ? 100 : (int)m->arg[0];
@@ -558,11 +639,8 @@ int main(void) {
         struct ipc_msg m;
         if (port_recv(main_port, &m) < 0) continue;
         if (m.type == IPC_TYPE_TIMER) {
-            if (owner && !proc_alive((long)owner)) {   /* calan program kapandi (orn. Ctrl+C) */
-                if (pend.active) { handle_close(pend.req.reply); pend.active = false; }
-                if (drain.active) { handle_close(drain.req.reply); drain.active = false; }
-                release(0);
-            }
+            for (int i = 0; i < MAX_CLIENTS; i++)    /* calan program kapandi mi (orn. Ctrl+C) */
+                if (clients[i].pid && !proc_alive((long)clients[i].pid)) forget_client(&clients[i]);
             pump();
             continue;
         }

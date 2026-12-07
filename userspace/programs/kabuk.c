@@ -390,13 +390,14 @@ static int cmd_help(int argc, char **argv) {
     while (d && (e = readdir(d))) out(" %s", e->d_name);
     if (d) closedir(d);
     out("\n\nÇıktıyı dosyaya yazmak: komut > dosya   (sonuna eklemek: >>)\n");
+    out("Beklemeden çalıştırmak: komut &   (örn. cal müzik.wav &)\n");
     out("Tuşlar: ←/→ imleç, ↑/↓ geçmiş, Tab tamamlama\n");
     return 0;
 }
 
 /* ================= Program calistirma ================= */
 
-static int run_program(int argc, char **argv, const char *redirect, bool append) {
+static int run_program(int argc, char **argv, const char *redirect, bool append, bool background) {
     char path[FS_PATH_MAX];
     if (strchr(argv[0], '/')) strncpy_safe(path, argv[0], sizeof path);
     else snprintf(path, sizeof path, "/bin/%s", argv[0]);
@@ -421,6 +422,10 @@ static int run_program(int argc, char **argv, const char *redirect, bool append)
         else if (pid == -E_NOEXEC || pid == -E_ISDIR) printf(C_RED "%s: program değil" C_RESET "\n", argv[0]);
         else printf(C_RED "%s: başlatılamadı (%s)" C_RESET "\n", argv[0], strerror((int)-pid));
         return pid == -E_NOENT ? 127 : 126;
+    }
+    if (background) {                            /* komut & : beklemeden devam et */
+        printf("[%ld] arka planda çalışıyor\n", pid);
+        return 0;
     }
     /* Program bitene kadar bekle. Bu sirada Ctrl+C basilirsa konsol (terminal ya da
      * klavye surucusu) bize haber verir; programi (ve baslattiklarini) durdururuz. */
@@ -485,6 +490,13 @@ static int execute(char *line) {
     int argc = parse(line, argv, &redirect, &append);
     if (argc < 0) { printf("kabuk: çok fazla argüman\n"); return 1; }
     if (argc == 0) return 0;
+    bool background = false;                     /* sonda & varsa arka planda calistir */
+    size_t last = strlen(argv[argc - 1]);
+    if (argv[argc - 1][last - 1] == '&') {
+        background = true;
+        if (last == 1) argv[--argc] = NULL; else argv[argc - 1][last - 1] = '\0';
+        if (argc == 0) return 0;
+    }
 
     for (size_t i = 0; i < COMMAND_COUNT; i++) {
         if (strcmp(argv[0], commands[i].name) != 0 && strcmp(argv[0], commands[i].alias) != 0) continue;
@@ -496,7 +508,7 @@ static int execute(char *line) {
         if (out_fd != 1) { close(out_fd); out_fd = 1; }
         return rc;
     }
-    return run_program(argc, argv, redirect, append);
+    return run_program(argc, argv, redirect, append, background);
 }
 
 /* ================= Satir duzenleyici ================= */

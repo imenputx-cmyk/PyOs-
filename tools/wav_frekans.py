@@ -3,7 +3,11 @@
 frekansi bulur. Test, "cal -ton 440" komutunun gercekten 440 Hz cikardigini boyle anlar.
 
 Kullanim: wav_frekans.py kayit.wav [en_az_Hz en_cok_Hz]
-Aralik verilirse frekans araliktaysa 0, degilse 1 ile cikar."""
+Aralik verilirse frekans araliktaysa 0, degilse 1 ile cikar.
+
+         wav_frekans.py kayit.wav -birlikte f1 f2 ...
+Her frekansin kac saniye duyuldugunu ve hepsinin birlikte (karisik) kac saniye
+duyuldugunu yazar (Goertzel). Birlikte en az 0.5 sn duyulduysa 0 ile cikar."""
 import struct, sys
 
 data = open(sys.argv[1], 'rb').read()
@@ -16,6 +20,30 @@ frames = len(pcm) // (2 * channels)
 left = struct.unpack(f'<{frames * channels}h', pcm[:frames * channels * 2])[0::channels]
 
 window = rate // 10
+
+def strength(seg, f):                               # Goertzel: segmentte f'nin genligi
+    k = 2 * __import__('math').cos(2 * 3.141592653589793 * f / rate)
+    s1 = s2 = 0.0
+    for x in seg:
+        s1, s2 = x + k * s1 - s2, s1
+    return 2 * max(0.0, s1 * s1 + s2 * s2 - k * s1 * s2) ** 0.5 / len(seg)
+
+if len(sys.argv) >= 4 and sys.argv[2] == '-birlikte':
+    freqs = [float(f) for f in sys.argv[3:]]
+    alone = [0] * len(freqs)
+    together = 0
+    for start in range(0, frames - window, window):
+        seg = left[start:start + window]
+        if max(abs(v) for v in seg) < 1000:
+            continue
+        here = [strength(seg, f) > 2000 for f in freqs]
+        for i, h in enumerate(here):
+            alone[i] += h
+        together += all(here)
+    print('wav_frekans: ' + ', '.join(f'{f:.0f} Hz {a / 10:.1f} sn' for f, a in zip(freqs, alone))
+          + f'; birlikte {together / 10:.1f} sn')
+    sys.exit(0 if together >= 5 else 1)
+
 found = []
 for start in range(0, frames - window, window):
     seg = left[start:start + window]

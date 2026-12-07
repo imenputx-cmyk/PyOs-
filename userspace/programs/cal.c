@@ -5,6 +5,7 @@
  *   cal -ses [0-100]     ses duzeyini gosterir / degistirir
  *
  * Ses surucusu ("ses") ile paylasilan bir tampon uzerinden konusur (pyos/sound.h).
+ * Birkac cal ayni anda calisabilir (cal a.wav &): surucu sesleri karistirir.
  * Ctrl+C ile durdurulunca surucu bunu kendisi fark edip sesi keser. */
 #include <pyos.h>
 #include <pyos/sound.h>
@@ -25,6 +26,10 @@ static long call(uint32_t type, int64_t a0, int64_t a1, int64_t a2, struct ipc_m
 static int connect(void) {
     snd = name_lookup("ses");
     if (snd < 0) { printf("cal: ses kartı yok (ses sürücüsü çalışmıyor)\n"); return -1; }
+    return 0;
+}
+
+static int attach(void) {                       /* ornekleri gonderecegimiz paylasilan tampon */
     int h = mem_create(SND_BUF_SIZE, 0);
     if (h < 0) return -1;
     buf = mem_map(h);
@@ -32,7 +37,12 @@ static int connect(void) {
     struct ipc_msg m, r;
     msg_init(&m, SND_ATTACH);
     m.cap = h;
-    if (ipc_call(snd, &m, &r) < 0 || r.arg[0] < 0) { printf("cal: ses sürücüsüne bağlanılamadı\n"); return -1; }
+    int err = ipc_call(snd, &m, &r);
+    if (err < 0 || r.arg[0] < 0) {
+        if (err >= 0 && r.arg[0] == -E_BUSY) printf("cal: aynı anda en fazla 4 program ses çalabilir\n");
+        else printf("cal: ses sürücüsüne bağlanılamadı\n");
+        return -1;
+    }
     return 0;
 }
 
@@ -157,12 +167,14 @@ int main(int argc, char **argv) {
         if (v < 0) { printf("cal: %s\n", strerror((int)-v)); return 1; }
         call(SND_INFO, 0, 0, 0, &r);
         r.data[r.length < IPC_DATA_MAX ? r.length : IPC_DATA_MAX - 1] = 0;
-        printf("%s\nses düzeyi: %ld\n", (char *)r.data, v);
+        printf("%s\nses düzeyi: %ld, çalan: %ld\n", (char *)r.data, v, (long)r.arg[2]);
         return 0;
     }
     if (!strcmp(argv[1], "-ton")) {
         if (argc < 3) { printf("kullanım: cal -ton <frekans Hz> [süre ms]\n"); return 1; }
+        if (attach() < 0) return 1;
         return play_tone(atoi(argv[2]), argc > 3 ? atoi(argv[3]) : 1000);
     }
+    if (attach() < 0) return 1;
     return play_wav(argv[1]);
 }

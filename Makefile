@@ -178,7 +178,7 @@ cat /t1.txt /t2.txt /t3.txt /t4.txt\n
 # Asama 7 testi: masaustunden cikip metin ekraninda (cikti seri porta da gider) calisir
 TEST_A7 := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test > /t1.txt\n{bekle:3000}\
 indir http://10.0.2.2:8123/selam.txt /disk2/selam.txt\n{bekle:2000}cat /disk2/selam.txt /disk2/usb.txt /disk1/merhaba.txt\n\
-cal -ton 440 600\n{bekle:2000}cat /t1.txt\n{bekle}
+cal /disk2/ton660.wav &\n{bekle:300}cal -ton 440 1500\n{bekle:2000}cat /t1.txt\n{bekle}
 TEST_A7_QEMU := --qemu=-machine --qemu=i8042=off \
     --qemu=-device --qemu=qemu-xhci,id=xhci --qemu=-device --qemu=usb-kbd,bus=xhci.0 --qemu=-device --qemu=usb-mouse,bus=xhci.0 \
     --qemu=-drive --qemu=file=$(BUILD)/test-usb.img,format=raw,if=none,id=usbdisk \
@@ -230,6 +230,7 @@ test: $(ISO) $(DISK)
 	mkdir -p $(BUILD)/disk-nvme $(BUILD)/disk-usb $(BUILD)/www
 	echo "nvme diskten merhaba" > $(BUILD)/disk-nvme/merhaba.txt
 	echo "usb bellekten merhaba" > $(BUILD)/disk-usb/usb.txt
+	python3 tools/ton_wav.py $(BUILD)/disk-usb/ton660.wav 660 11025 8 1 2
 	echo "agdan usb bellege merhaba" > $(BUILD)/www/selam.txt
 	LABEL=NVME python3 tools/mkdisk.py $(BUILD)/test-nvme.img $(DISK_SIZE) $(BUILD)/disk-nvme
 	LABEL=USBBELLEK python3 tools/mkdisk.py $(BUILD)/test-usb.img $(DISK_SIZE) $(BUILD)/disk-usb
@@ -245,7 +246,7 @@ test: $(ISO) $(DISK)
 	    && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-a7.log && grep -q "^agdan usb bellege merhaba" $(BUILD)/test-a7.log \
 	    && grep -q "^nvme diskten merhaba" $(BUILD)/test-a7.log && grep -q "^usb bellekten merhaba" $(BUILD)/test-a7.log \
 	    && grep -q "ses: Intel HDA" $(BUILD)/test-a7.log && ! grep -q "çöktü" $(BUILD)/test-a7.log \
-	    && python3 tools/wav_frekans.py $(BUILD)/test-ses.wav 430 450 \
+	    && python3 tools/wav_frekans.py $(BUILD)/test-ses.wav -birlikte 440 660 \
 	    && dd if=$(BUILD)/test-usb.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && dd if=$(BUILD)/test-nvme.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
