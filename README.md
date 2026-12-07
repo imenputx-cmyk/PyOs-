@@ -6,6 +6,33 @@ x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdek
 
 Şu an çalışanlar:
 
+![Aşama 7 eksikleri: Realtek ağ kartı, HTTPS ile indirme (ve güvenilmeyen sertifikanın reddi), aynı anda iki ses](docs/ekran-asama7-eksikler.png)
+
+- **Aşama 7 eksiklerinin giderilmesi:**
+  - **USB bellek her an takılabilir:** Ne zaman takılırsa takılsın `/diskN` klasörüne bağlanır, başka bir
+    bellek takılınca o da bağlanır. **Güvenle çıkarma:** `çıkar /disk1` (ya da `eject`) her şeyi diske
+    yazar ve bağlantıyı keser; "güvenle çıkarılabilir" yazınca bellek çekilir. Çıkarılmadan çekilirse de
+    sistem bunu fark edip klasörü kaldırır.
+  - **USB hub (çoklayıcı):** Hub'a ve hub'a takılı hub'a bağlı aygıtlar (klavye, fare, bellek) çalışır;
+    hub'a sonradan takılan aygıtlar da görülür. USB 2 hub arkasındaki yavaş aygıtlar için "işlem
+    çevirici" (TT) ayarlanır.
+  - **Ses karıştırıcı:** Aynı anda 4 program ses çalabilir; sürücü sesleri toplar. Her ses kartın hızına
+    (48 kHz) çevrilir (yeniden örnekleme), bu yüzden 4000–192000 Hz arası her WAV çalınır.
+    Kabukta `komut &` programı beklemeden arka planda çalıştırır: `cal müzik.wav &`.
+  - **Realtek RTL8139 ağ kartı** (`rtl8139`): QEMU'da `make run-ag NIC=rtl8139`. Bu kartın MSI kesmesi
+    yok; sürücü kartı yoklar (trafik varken 1 ms, boşta 10 ms). Kartlar üreticiye göre ayrılır
+    (Intel → `e1000`, Realtek → `rtl8139`).
+  - **HTTPS:** `indir https://...` şifreli bağlantıyla indirir (**BearSSL 0.6**, `third_party/bearssl`).
+    Sunucunun sertifikası güvenilen bir köke bağlanmalı, süresi geçerli olmalı ve adrese ait olmalı;
+    değilse indir bağlantıyı keser ve nedenini söyler. Güvenilen kökler `/sistem/sertifikalar.pem`
+    dosyasındadır (derleyen bilgisayarın kök sertifikaları diske kopyalanır), `indir -ca kök.pem`
+    başka bir dosya verir. Şifreleme anahtarları için çekirdekte bir **rastgelelik havuzu** var:
+    her kesmenin geliş anı ve varsa işlemcinin donanım üreteci (RDRAND/RDSEED) karıştırılır.
+  - **`/sistem/hosts`:** Bir ada elle IP vermek için (Unix'teki `/etc/hosts` gibi):
+    `echo 10.0.2.2 deneme.pyos > /sistem/hosts`.
+  - **Kayıp kesmeye dayanıklı disk sürücüleri:** NVMe sürücüsü bazen açılışta takılıyordu: denetleyici
+    işi bitirdiği hâlde ilk kesme gelmiyordu. `nvme` ve `ahci` artık beklerken 50 ms'de bir de bakar.
+
 - **Aşama 7 — donanım:** Hepsi kullanıcı alanında çalışan ayrı sürücülerdir; aygıt yoksa sessizce kapanırlar.
   - **NVMe disk** (`nvme`): yönetim ve G/Ç kuyrukları, MSI-X kesmesi, büyük aktarımlar (PRP listesi).
     Her ad alanı bir disktir. Diskler sırayla numara alır: önce SATA, sonra NVMe, sonra USB.
@@ -20,7 +47,7 @@ x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdek
   - **Ağ** (`e1000` + `ag`): Intel e1000/e1000e ağ kartı sürücüsü, TCP/IP için **lwIP 2.2.0**
     (`third_party/lwip`). DHCP ile adres alır, DNS ile ad çözer. Programlar `<pyos.h>`'deki `net_*`
     fonksiyonlarıyla TCP ve UDP soketi açar (`net_connect`, `net_listen`, `net_accept`, `net_send`…).
-    Programlar: `ping`, `indir` (HTTP ile dosya indirme, ~7 MB/s), `web-sunucu`, `ag-bilgi`.
+    Programlar: `ping`, `indir` (HTTP/HTTPS ile dosya indirme, ~7 MB/s), `web-sunucu`, `ag-bilgi`.
   - **Ses** (`ses`, Intel HD Audio): kodek taranır, her çıkış ucundan (hoparlör, kulaklık, hat çıkışı)
     DAC'a giden yol bulunup açılır. `cal müzik.wav` WAV dosyası çalar (8/16 bit, mono/stereo,
     8–96 kHz), `cal -ton 440` deneme sesi, `cal -ses 50` ses düzeyi. Diskte örnek: `/müzik/neşeye-övgü.wav`.
@@ -141,8 +168,10 @@ Başka bir disk kalıbı yapmak için (örneğin USB bellek): `LABEL=BELLEK pyth
 | `mkdir [-p]` (`klasör`), `touch` (`oluştur`) | Klasör ve boş dosya oluşturur |
 | `rm [-r]` (`sil`), `mv` (`taşı`), `cp` (`kopyala`) | Silme, taşıma/yeniden adlandırma, kopyalama |
 | `df` (`disk`), `date` (`tarih`) | Tüm disklerin doluluğu, tarih ve saat (Türkiye saati) |
+| `eject <klasör>` (`çıkar`) | Diski güvenle çıkarır: `çıkar /disk1` |
 | `clear` (`temizle`), `exit` (`çıkış`) | Ekranı temizler; kabuktan çıkar (terminalde pencereyi kapatır) |
 | `<program> [argüman...]` | `/bin/<program>` dosyasını çalıştırır, bitmesini bekler. Çıktısı da `>` ile dosyaya yönlendirilebilir |
+| `<program> ... &` | Programı arka planda çalıştırır, beklemez (Ctrl+C onu durdurmaz) |
 
 Tırnak içindeki boşluklar tek argüman sayılır: `mkdir "yeni klasör"`.
 Tab adı tamamlar, ↑/↓ geçmişte gezinir, Ctrl+L ekranı temizler. Ctrl+C yazılan satırı iptal eder;
@@ -197,10 +226,10 @@ kendi deneme kabuğu açılır.
 | `fpu-test` | Kayan noktalı sayı yazmaçlarının görev değişiminde korunduğunu dener |
 | `ag-bilgi` | Ağ kartı, MAC, IP adresi, ağ geçidi, DNS, paket sayıları. `ag-bilgi dns 1.1.1.1` DNS sunucusunu değiştirir |
 | `ping [-c sayı] <adres>` | ICMP yankı isteği gönderir, gidiş-dönüş süresini ölçer |
-| `indir <http://...> [dosya]` | HTTP ile dosya indirir (`-`: ekrana yazar). Yönlendirmeleri izler; HTTPS yok |
+| `indir [-ca kök.pem] <http(s)://...> [dosya]` | HTTP ya da HTTPS ile dosya indirir (`-`: ekrana yazar). Yönlendirmeleri izler; sertifikayı denetler |
 | `web-sunucu [port] [klasör]` | Klasördeki dosyaları HTTP ile sunar, klasörleri listeler |
 | `ag-test` | TCP/UDP soketlerini dener (`tools/yanki_sunucu.py` ile birlikte) |
-| `cal <dosya.wav>` | WAV çalar. `cal -ton <Hz> [ms]` sinüs sesi, `cal -ses [0-100]` ses düzeyi. Ctrl+C susturur |
+| `cal <dosya.wav>` | WAV çalar. `cal -ton <Hz> [ms]` sinüs sesi, `cal -ses [0-100]` ses düzeyi. Ctrl+C susturur. Birkaçı aynı anda çalabilir (`&`) |
 
 ## Servisler (`userspace/servers/`)
 
@@ -213,8 +242,9 @@ kendi deneme kabuğu açılır.
 | `nvme` | NVMe disk sürücüsü. Ad alanlarını SATA disklerinden sonraki `diskN` adlarıyla kaydeder |
 | `usb` | xHCI USB sürücüsü: klavye, fare, tablet ve USB bellek (`diskN`). Takıp çıkarmayı izler |
 | `e1000` | Intel e1000/e1000e ağ kartı sürücüsü (`ag-karti`): ham Ethernet çerçeveleri, paylaşılan bellekte 64 yuva |
+| `rtl8139` | Realtek RTL8139 ağ kartı sürücüsü (`ag-karti`, aynı protokol). Kesme yerine yoklama |
 | `ag` | Ağ sunucusu: lwIP ile TCP/IP, DHCP, DNS, ping. Programlara soket arayüzü sunar (`pyos/net.h`) |
-| `ses` | Intel HD Audio ses sürücüsü: kodek tarama, çıkış yolları, 64 KiB halka tampon (`pyos/sound.h`) |
+| `ses` | Intel HD Audio ses sürücüsü: kodek tarama, çıkış yolları, 4 programa kadar karıştırma, 48 kHz'e yeniden örnekleme (`pyos/sound.h`) |
 | `dosya` | FAT32 dosya sistemi sunucusu. `disk0` için `dosya`, diğer diskler için `dosya1`… adıyla kaydolur (`/disk1`…) |
 | `yanki` | Gelen mesajı geri gönderen deneme sunucusu (`ipc-test` kullanır) |
 
@@ -269,11 +299,15 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 | `userspace/servers/` | Sürücüler ve servisler (kullanıcı alanında) |
 | `userspace/lwip/` | lwIP'nin PyOs ayarları (`lwipopts.h`) ve derleyici uyarlaması (`arch/cc.h`) |
 | `third_party/lwip/` | lwIP 2.2.0 kaynak kodu (BSD lisansı, `COPYING`), değiştirilmeden |
+| `third_party/bearssl/` | BearSSL 0.6 kaynak kodu (MIT lisansı, `LICENSE.txt`), değiştirilmeden: TLS (HTTPS) |
+| `kernel/src/lib/random.c` | Rastgelelik havuzu: kesme zamanları + RDRAND/RDSEED (`SYS_ENTROPY`) |
 | `disk/` | Diskin içeriği (kalıba kopyalanır) |
 | `tools/mkdisk.py` | MBR + FAT32 disk kalıbı oluşturur |
 | `tools/qemu_test.py` | QEMU'yu açıp Türkçe metin yazdıran ve ekran görüntüsü alan test aracı (`{monitör:...}` ile aygıt takıp çıkarır) |
 | `tools/yanki_sunucu.py` | Ağ testi için bilgisayarda çalışan TCP/UDP yankı sunucusu |
-| `tools/ornek_ses.py`, `tools/wav_frekans.py` | Örnek WAV dosyasını üretir; testte kaydedilen sesin frekansını ölçer |
+| `tools/ornek_ses.py`, `tools/wav_frekans.py` | Örnek WAV dosyasını üretir; testte kaydedilen sesin frekansını ölçer (`-birlikte`: karışık seslerde her frekansı arar) |
+| `tools/ton_wav.py` | İstenen frekans, hız ve bit sayısında WAV üretir (yeniden örnekleme testi) |
+| `tools/https_sunucu.py` | HTTPS testi için bilgisayarda çalışan yerel HTTPS sunucusu |
 
 ## Yol haritası
 
@@ -285,16 +319,23 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 - [x] **Aşama 6:** Fare, pencere yöneticisi, terminal, dosya yöneticisi, editör, oyun
   - [x] Eksikler: Ctrl+C ile durdurma, birden çok disk, FPU/SSE, pano ve seçme, çözünürlük değiştirme
 - [x] **Aşama 7:** USB, NVMe, ses, ağ (lwIP)
+  - [x] Eksikler: USB bellek her an takma ve güvenle çıkarma, USB hub, ses karıştırıcı ve yeniden
+    örnekleme, Realtek RTL8139, HTTPS
 
 ### Bilinen eksikler
 
 - Çözünürlük sadece QEMU/Bochs/VirtualBox'ın VBE uyumlu ekran kartlarında değiştirilebilir; diğer
   kartlarda açılış çözünürlüğü kullanılır (Ekran uygulaması bunu söyler).
-- SATA ve NVMe diskler açılışta bulunur. Sonradan takılan USB bellek `diskN` adını alır ama açılıştan sonraki
-  ilk 30 saniyede takılmadıysa bir klasöre bağlanmaz. Disk başına sadece ilk FAT32 bölümü kullanılır.
-  Çıkarmadan önce yazılanlar diske gönderilir ama "güvenle çıkar" komutu yoktur.
-- USB: hub (çoklayıcı), USB ses/ağ/yazıcı aygıtları desteklenmez. USB belleklerde 512 baytlık sektör gerekir.
-- Ağ: sadece Intel e1000 ailesi kartlar (Realtek, kablosuz yok). IPv6 ve HTTPS yok.
-- Ses: sadece çıkış (mikrofon yok), aynı anda tek program çalabilir; örnekleme hızı dönüştürülmez
-  (8, 11.025, 16, 22.05, 24, 32, 44.1, 48, 88.2, 96 kHz desteklenir).
+- SATA ve NVMe diskler açılışta bulunur (sonradan takılamaz). Disk başına sadece ilk FAT32 bölümü kullanılır.
+  En fazla 3 ek disk klasörü (`/disk1`…`/disk3`) vardır.
+- USB: USB ses/ağ/yazıcı aygıtları desteklenmez. USB belleklerde 512 baytlık sektör gerekir (4 KiB sektörlü
+  bazı büyük diskler okunmaz). USB 2 hub arkasındaki yavaş aygıtların ayarı QEMU'da denenemedi (QEMU'nun
+  USB 2 hub'ı yok).
+- Ağ: Intel e1000 ailesi ve Realtek RTL8139. Yaygın Realtek gigabit kartları (RTL8111/8168, `r8169`)
+  ve kablosuz kartlar yok; aynı anda tek ağ kartı kullanılır. IPv6 yok.
+- HTTPS: sadece `indir` kullanır (`web-sunucu` şifresiz). IP adresiyle (`https://1.2.3.4/`) bağlanılamaz:
+  sertifika bir ada verilir. Sertifika iptal listeleri denetlenmez. Saat (RTC) yanlışsa sertifikalar
+  "süresi dolmuş" görünür.
+- Ses: sadece çıkış (mikrofon yok); aynı anda en fazla 4 program. Yeniden örnekleme basit (doğrusal
+  aradeğerleme); 48 kHz'den yüksek hızlar biraz kalite kaybeder. 4 yüksek ses birlikte kırpılabilir.
 - Ctrl+C, programın açtığı dosyaları kaydetmeden kapatır (Unix'teki gibi programa haber verilmez).

@@ -278,7 +278,7 @@ int main(int argc, char **argv) {
                          "Accept: */*\r\nConnection: close\r\n\r\n", u.path, u.host);
         if (conn_send(buf, (size_t)n) != n) {   /* TLS'de el sikisma (sertifika denetimi) burada olur */
             int e = use_tls ? br_ssl_engine_last_error(&sc.eng) : 0;
-            printf("\nindir: %s\n", e ? tls_error(e) : "istek gönderilemedi");
+            printf("%sindir: %s\n", to_stdout ? "" : "\n", e ? tls_error(e) : "istek gönderilemedi");
             conn_close();
             return 1;
         }
