@@ -101,7 +101,7 @@ struct ring {
     uint32_t    enq, cycle;
 };
 
-enum { F_NONE, F_KBD, F_POINTER, F_STORAGE };
+enum { F_NONE, F_KBD, F_POINTER, F_STORAGE, F_HUB };
 
 struct field { int16_t off; uint8_t size; bool sign; int32_t min, max; };   /* off < 0: yok */
 
@@ -129,7 +129,13 @@ struct func {
 
 struct usb_dev {
     bool     present, mem_ready;
-    int      slot, port, speed;
+    int      slot, port, speed;      /* port: ust aygittaki (kok ya da hub) port numarasi */
+    int      parent, tier, root_port;/* parent: hub'in yuvasi (0: kok porta takili); tier: 1 = kok */
+    uint32_t route;                  /* "yol dizisi": her hub katmani icin 4 bit port numarasi */
+    int      tt_slot, tt_port;       /* yavas aygit yuksek hizli hub arkasinda: ceviricinin yeri */
+    int      hub_ports;              /* hub ise port sayisi */
+    uint16_t hub_change;             /* hub: bakilacak portlar (bit p = port p) */
+    uint8_t  child[16];              /* hub: port -> yuva */
     uint8_t *in_ctx, *out_ctx, *buf;
     uint64_t in_phys, out_phys, buf_phys;
     struct ring ep0;
@@ -410,7 +416,7 @@ static void handle_event(const struct trb *e) {
         struct usb_dev *d = &devs[slot];
         for (int i = 0; i < d->nfuncs; i++) {
             struct func *f = &d->funcs[i];
-            if ((f->kind == F_KBD || f->kind == F_POINTER) && dci == (f->ep_in & 0xF) * 2 + 1) {
+            if ((f->kind == F_KBD || f->kind == F_POINTER || f->kind == F_HUB) && dci == (f->ep_in & 0xF) * 2 + 1) {
                 if (cc == CC_SUCCESS || cc == CC_SHORT) {
                     uint32_t want = f->mps_in < 64 ? f->mps_in : 64;
                     handle_report(d, f, want > residue ? want - residue : 0);
@@ -621,7 +627,11 @@ static void queue_report(struct usb_dev *d, struct func *f) {
 }
 
 static void handle_report(struct usb_dev *d, struct func *f, uint32_t len) {
-    (void)d;
+    if (f->kind == F_HUB) {                      /* hub: degisen portlarin bit haritasi */
+        uint16_t bits = (uint16_t)((len > 0 ? f->buf[0] : 0) | (len > 1 ? f->buf[1] << 8 : 0));
+        d->hub_change |= bits & 0xFFFE;
+        return;
+    }
     if (f->kind == F_KBD) kbd_report(f, f->buf, len);
     else pointer_report(f, f->buf, len);
 }
@@ -698,6 +708,8 @@ static bool storage_setup(struct usb_dev *d, struct func *f) {
 }
 
 static void register_disks(void);
+static void attach_device(int parent, int root_port, int port, int speed);
+static bool hub_setup(struct usb_dev *d, struct func *f);
 
 static const char *speed_name(int s) {
     switch (s) { case 1: return "12 Mb/s"; case 2: return "1.5 Mb/s"; case 3: return "480 Mb/s";
@@ -729,8 +741,27 @@ static void attach_port(int port) {
         if (!(ps & PS_PED)) return;
         sleep_ms(10);
     }
-    int speed = (int)PS_SPEED(ps);
+    attach_device(0, port, port, (int)PS_SPEED(ps));
+}
 
+static void link_device(struct usb_dev *d, int slot) {      /* ust aygitin tablosuna yaz / sil */
+    if (d->parent) devs[d->parent].child[d->port & 15] = (uint8_t)slot;
+    else port_dev[d->root_port] = slot;
+}
+
+/* Yeni aygit: yuva ac, adres ver, tanimlari oku, suruculeri bagla.
+ * parent: hub'in yuvasi (0 = kok port), port: ust aygittaki port numarasi. */
+static void attach_device(int parent, int root_port, int port, int speed) {
+    struct usb_dev *h = parent ? &devs[parent] : NULL;
+    uint32_t route = 0;
+    int tier = 1, tt_slot = 0, tt_port = 0;
+    if (h) {
+        tier = h->tier + 1;
+        if (tier > 5) { printf("usb: hub zinciri çok derin\n"); return; }
+        route = h->route | (uint32_t)(port > 15 ? 15 : port) << (4 * (h->tier - 1));
+        if (speed <= 2 && h->speed == 3) { tt_slot = h->slot; tt_port = port; }
+        else if (speed <= 2) { tt_slot = h->tt_slot; tt_port = h->tt_port; }
+    }
     uint32_t slot = 0;
     if (command(0, TRB_TYPE(T_ENABLE_SLOT), &slot) < 0 || slot < 1 || slot > MAX_SLOTS) {
         printf("usb: port %d: aygıt yuvası açılamadı\n", port);
@@ -746,6 +777,10 @@ static void attach_port(int port) {
         d->mem_ready = true;
     }
     d->slot = (int)slot; d->port = port; d->speed = speed;
+    d->parent = parent; d->tier = tier; d->root_port = root_port; d->route = route;
+    d->tt_slot = tt_slot; d->tt_port = tt_port;
+    d->hub_ports = 0; d->hub_change = 0;
+    memset(d->child, 0, sizeof d->child);
     d->nfuncs = 0; d->name[0] = 0;
     memset(d->out_ctx, 0, 32 * ctx_size);
     memset(d->in_ctx, 0, 33 * ctx_size);
@@ -755,8 +790,9 @@ static void attach_port(int port) {
     /* Adres ver: yuva baglami + uc nokta 0 */
     uint16_t mps0 = speed >= 4 ? 512 : speed == 3 ? 64 : 8;
     in_ctx(d, 0)[1] = 3;                          /* A0 (yuva) + A1 (uc nokta 0) */
-    in_ctx(d, 1)[0] = (uint32_t)speed << 20 | 1u << 27;
-    in_ctx(d, 1)[1] = (uint32_t)port << 16;
+    in_ctx(d, 1)[0] = route | (uint32_t)speed << 20 | 1u << 27;
+    in_ctx(d, 1)[1] = (uint32_t)root_port << 16;
+    in_ctx(d, 1)[2] = (uint32_t)tt_slot | (uint32_t)tt_port << 8;
     uint32_t *e0 = in_ctx(d, 2);
     e0[1] = 3u << 1 | 4u << 3 | (uint32_t)mps0 << 16;
     e0[2] = (uint32_t)d->ep0.phys | 1;
@@ -767,7 +803,7 @@ static void attach_port(int port) {
         goto fail;
     }
     d->present = true;
-    port_dev[port] = (int)slot;
+    link_device(d, (int)slot);
 
     /* Aygit tanimi: once ilk 8 bayt (uc nokta 0'in paket boyu icin) */
     if (control(d, 0x80, 6, 0x0100, 0, 8) < 8) { printf("usb: port %d: aygıt tanımı okunamadı\n", port); goto fail; }
@@ -809,6 +845,7 @@ static void attach_port(int port) {
             int kind = F_NONE;
             if (x[5] == 3) kind = (x[6] == 1 && x[7] == 1) ? F_KBD : F_POINTER;
             else if (x[5] == 8 && x[6] == 6 && x[7] == 0x50) kind = F_STORAGE;
+            else if (x[5] == 9) kind = F_HUB;
             if (kind == F_NONE) continue;
             cur = &d->funcs[d->nfuncs++];
             uint8_t *keep = cur->buf; uint64_t keep_phys = cur->buf_phys;
@@ -822,7 +859,7 @@ static void attach_port(int port) {
         } else if (x[1] == 5 && cur && x[0] >= 7) {              /* uc nokta */
             uint8_t addr = x[2], attr = x[3] & 3;
             uint16_t mps = (uint16_t)(((uint16_t)x[5] << 8 | x[4]) & 0x7FF);
-            if ((cur->kind == F_KBD || cur->kind == F_POINTER) && attr == 3 && (addr & 0x80) && !cur->ep_in) {
+            if ((cur->kind == F_KBD || cur->kind == F_POINTER || cur->kind == F_HUB) && attr == 3 && (addr & 0x80) && !cur->ep_in) {
                 cur->ep_in = addr; cur->mps_in = mps; cur->interval = x[6];
             } else if (cur->kind == F_STORAGE && attr == 2) {
                 if ((addr & 0x80) && !cur->ep_in) { cur->ep_in = addr; cur->mps_in = mps; }
@@ -900,6 +937,8 @@ static void attach_port(int port) {
             control(d, 0x21, 0x0A, 0, (uint16_t)f->iface, 0);
             printf("usb: %s: %s (%s)\n", f->abs ? "tablet" : "fare", d->name, speed_name(speed));
             queue_report(d, f);
+        } else if (f->kind == F_HUB) {
+            if (!hub_setup(d, f)) f->kind = F_NONE;
         } else if (f->kind == F_STORAGE) {
             if (storage_setup(d, f)) {
                 struct disk *k = &disks[f->disk];
@@ -912,17 +951,17 @@ static void attach_port(int port) {
     return;
 
 fail:
+    if (d->present) link_device(d, 0);
     d->present = false;
-    port_dev[port] = 0;
     command(0, TRB_TYPE(T_DISABLE_SLOT) | slot << 24, NULL);
     dcbaa[slot] = 0;
 }
 
-static void detach_port(int port) {
-    int slot = port_dev[port];
-    port_dev[port] = 0;
-    if (!slot) return;
+static void detach_device(int slot) {
     struct usb_dev *d = &devs[slot];
+    if (!d->present) return;
+    for (int s = 1; s <= MAX_SLOTS; s++)          /* hub ise once arkasindakiler */
+        if (s != slot && devs[s].present && devs[s].parent == slot) detach_device(s);
     for (int i = 0; i < d->nfuncs; i++) {
         struct func *f = &d->funcs[i];
         if (f->kind == F_STORAGE && f->disk >= 0) disks[f->disk].gone = true;
@@ -932,20 +971,115 @@ static void detach_port(int port) {
         }
     }
     printf("usb: %s çıkarıldı\n", d->name[0] ? d->name : "aygıt");
+    link_device(d, 0);
     d->present = false;
     d->nfuncs = 0;
+    d->hub_ports = 0; d->hub_change = 0;
     command(0, TRB_TYPE(T_DISABLE_SLOT) | (uint32_t)slot << 24, NULL);
     dcbaa[slot] = 0;
 }
 
+/* ================= Hub (USB cogaltici) =================
+ * Hub da bir USB aygitidir: portlarindaki degisiklikleri bir kesme ucundan bit haritasi
+ * olarak bildirir. Port durumu, sifirlama ve guc "sinif istekleri" ile yonetilir. */
+#define HUB_PORT_RESET  4
+#define HUB_PORT_POWER  8
+
+static long hub_status(struct usb_dev *h, int p, uint16_t *status, uint16_t *change) {
+    long r = control(h, 0xA3, 0, 0, (uint16_t)p, 4);     /* GET_STATUS (port) */
+    if (r < 4) return r < 0 ? r : -E_IO;
+    *status = (uint16_t)(h->buf[0] | h->buf[1] << 8);
+    *change = (uint16_t)(h->buf[2] | h->buf[3] << 8);
+    return 0;
+}
+
+static void hub_clear_changes(struct usb_dev *h, int p, uint16_t change) {
+    /* degisim bitleri -> CLEAR_FEATURE numaralari (USB 3 hub'larin fazladan uc biti var) */
+    static const uint8_t feat[8] = { 16, 17, 18, 19, 20, 29, 25, 26 };
+    for (int b = 0; b < 8; b++)
+        if (change & (1u << b)) control(h, 0x23, 1, feat[b], (uint16_t)p, 0);
+}
+
+static bool hub_setup(struct usb_dev *d, struct func *f) {
+    bool ss = d->speed >= 4;
+    long r = control(d, 0xA0, 6, ss ? 0x2A00 : 0x2900, 0, 16);   /* hub tanimi */
+    if (r < 7) { printf("usb: %s: hub tanımı okunamadı\n", d->name); return false; }
+    int n = d->buf[2];
+    uint16_t chars = (uint16_t)(d->buf[3] | d->buf[4] << 8);
+    int pgood = d->buf[5] * 2;
+    if (n > 15) n = 15;
+    d->hub_ports = n;
+    /* Yuva baglamina "bu bir hub, n portu var" yaz (Configure Endpoint, sadece yuva) */
+    memset(d->in_ctx, 0, 33 * ctx_size);
+    in_ctx(d, 0)[1] = 1;
+    memcpy(in_ctx(d, 1), out_ctx(d, 0), ctx_size);
+    in_ctx(d, 1)[0] |= 1u << 26;
+    in_ctx(d, 1)[1] = (in_ctx(d, 1)[1] & 0x00FFFFFFu) | (uint32_t)n << 24;
+    if (d->speed == 3) in_ctx(d, 1)[2] = (in_ctx(d, 1)[2] & ~(3u << 16)) | (uint32_t)((chars >> 5) & 3) << 16;
+    in_ctx(d, 1)[3] = 0;
+    if (command(d->in_phys, TRB_TYPE(T_CONFIG_EP) | (uint32_t)d->slot << 24, NULL) < 0)
+        printf("usb: %s: hub bilgisi denetleyiciye verilemedi\n", d->name);
+    if (ss) control(d, 0x20, 12, (uint16_t)(d->tier - 1), 0, 0);   /* SET_HUB_DEPTH */
+    for (int p = 1; p <= n; p++) control(d, 0x23, 3, HUB_PORT_POWER, (uint16_t)p, 0);
+    sleep_ms(pgood > 20 ? pgood : 20);
+    sleep_ms(50);                                /* aygitlar baglanti kursun */
+    printf("usb: hub: %s, %d port (%s)\n", d->name, n, speed_name(d->speed));
+    for (int p = 1; p <= n; p++) d->hub_change |= (uint16_t)(1u << p);
+    queue_report(d, f);
+    return true;
+}
+
+static void hub_attach(struct usb_dev *h, int p) {
+    uint16_t st, ch;
+    sleep_ms(50);                                /* takilma sarsintisi gecsin */
+    control(h, 0x23, 3, HUB_PORT_RESET, (uint16_t)p, 0);
+    bool done = false;
+    for (int i = 0; i < 50 && !done; i++) {
+        sleep_ms(10);
+        if (hub_status(h, p, &st, &ch) < 0) return;
+        done = (ch & (1u << 4)) || !(st & (1u << 4));
+    }
+    if (hub_status(h, p, &st, &ch) < 0) return;
+    hub_clear_changes(h, p, ch);
+    if (!(st & 1) || !(st & 2)) return;          /* bagli ve acik degil */
+    int speed = h->speed >= 4 ? 4 : (st & (1u << 9)) ? 2 : (st & (1u << 10)) ? 3 : 1;
+    sleep_ms(10);
+    attach_device(h->slot, h->root_port, p, speed);
+}
+
+static bool hub_check(struct usb_dev *h) {
+    uint16_t pending = h->hub_change;
+    h->hub_change = 0;
+    bool any = false;
+    for (int p = 1; p <= h->hub_ports && h->present; p++) {
+        if (!(pending & (1u << p))) continue;
+        any = true;
+        uint16_t st, ch;
+        if (hub_status(h, p, &st, &ch) < 0) continue;
+        hub_clear_changes(h, p, ch);
+        int child = h->child[p];
+        if (!(st & 1) && child) detach_device(child);
+        else if ((st & 1) && !child) hub_attach(h, p);
+    }
+    return any;
+}
+
 static void check_ports(void) {
-    while (port_changed) {
-        int port = __builtin_ctz(port_changed);
-        port_changed &= ~(1u << port);
-        uint32_t ps = rd32(op, OP_PORTSC(port));
-        wr32(op, OP_PORTSC(port), (ps & ~(PS_PED | PS_PR | PS_CHANGE | PS_LWS | PS_WPR)) | (ps & PS_CHANGE));
-        if ((ps & PS_CCS) && !port_dev[port]) attach_port(port);
-        else if (!(ps & PS_CCS) && port_dev[port]) detach_port(port);
+    bool work = true;
+    while (work) {
+        work = false;
+        while (port_changed) {
+            int port = __builtin_ctz(port_changed);
+            port_changed &= ~(1u << port);
+            uint32_t ps = rd32(op, OP_PORTSC(port));
+            wr32(op, OP_PORTSC(port), (ps & ~(PS_PED | PS_PR | PS_CHANGE | PS_LWS | PS_WPR)) | (ps & PS_CHANGE));
+            if ((ps & PS_CCS) && !port_dev[port]) attach_port(port);
+            else if (!(ps & PS_CCS) && port_dev[port]) detach_device(port_dev[port]);
+            work = true;
+        }
+        for (int s = 1; s <= MAX_SLOTS; s++)
+            if (devs[s].present && devs[s].hub_ports && devs[s].hub_change && hub_check(&devs[s])) work = true;
+        if (work) process_events();
     }
 }
 
