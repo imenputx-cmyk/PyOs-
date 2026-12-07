@@ -31,6 +31,7 @@ void smp_init_bsp(uint32_t bsp_lapic_id) {
     c->lapic_id = bsp_lapic_id;
     set_this_cpu(c);
     gdt_init(c, (uint64_t)bsp_df_stack + sizeof bsp_df_stack);
+    fpu_cpu_init();
     c->online = true;
 }
 
@@ -44,6 +45,7 @@ static void ap_entry(struct limine_smp_info *info) {
     if (!df) panic("Çekirdek %u için yığın ayrılamadı", c->id);
     gdt_init(c, (uint64_t)phys_to_virt(df) + 4 * PAGE_SIZE);
     idt_load();
+    fpu_cpu_init();
     lapic_init();
 
     __atomic_store_n(&c->online, true, __ATOMIC_RELEASE);

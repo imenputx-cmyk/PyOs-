@@ -309,6 +309,8 @@ static struct regs *on_syscall(struct regs *r) {
     case SYS_TIMER:        r->rax = ipc_timer_set(&process_current()->handles, (int)a1, a2, a3); break;
     case SYS_FB_INFO:      r->rax = sys_fb_info(a1); break;
     case SYS_FB_MAP:       r->rax = process_map_fb(process_current()); break;
+    case SYS_FB_MODE:      r->rax = process_fb_mode(process_current(), a1, a2); break;
+    case SYS_KILL:         r->rax = process_kill(process_current(), a1); break;
     default:            r->rax = (uint64_t)-E_NOSYS; break;
     }
     interrupts_disable();

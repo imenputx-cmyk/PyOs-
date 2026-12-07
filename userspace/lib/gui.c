@@ -180,3 +180,60 @@ bool gui_ctrl(const struct gui_event *ev, char letter) {
     if (ev->type != GUI_EV_KEY || !ev->pressed || !(ev->mods & MOD_CTRL)) return false;
     return ev->key == (uint32_t)letter || ev->key == (uint32_t)(letter - 'a' + 'A');
 }
+
+int gui_set_mode(int w, int h) {
+    if (gui_init() < 0) return -E_PIPE;
+    struct ipc_msg m, r;
+    msg_init(&m, GUI_SET_MODE);
+    m.arg[0] = w; m.arg[1] = h;
+    int err = ipc_call(server, &m, &r);
+    return err < 0 ? err : (int)r.arg[0];
+}
+
+/* ---- Pano ---- */
+
+int gui_clip_set(const char *text, size_t len) {
+    if (gui_init() < 0) return -E_PIPE;
+    if (len > GUI_CLIP_MAX) len = GUI_CLIP_MAX;
+    struct ipc_msg m, r;
+    msg_init(&m, GUI_CLIP_SET);
+    m.arg[0] = (int64_t)len;
+    int mh = -1;
+    if (len) {
+        mh = mem_create(len, 0);
+        if (mh < 0) return mh;
+        char *p = mem_map(mh);
+        if ((long)p < 0) { handle_close(mh); return (int)(long)p; }
+        memcpy(p, text, len);
+        mem_unmap(p);
+        m.cap = mh;
+    }
+    int err = ipc_call(server, &m, &r);
+    if (mh >= 0) handle_close(mh);
+    return err < 0 ? err : (int)r.arg[0];
+}
+
+char *gui_clip_get(size_t *len) {
+    *len = 0;
+    if (gui_init() < 0) return NULL;
+    struct ipc_msg m, r;
+    msg_init(&m, GUI_CLIP_GET);                  /* once boyut */
+    if (ipc_call(server, &m, &r) < 0 || r.arg[0] <= 0) return NULL;
+    size_t n = (size_t)r.arg[0];
+    int mh = mem_create(n, 0);
+    if (mh < 0) return NULL;
+    msg_init(&m, GUI_CLIP_GET);
+    m.cap = mh;
+    char *out = NULL;
+    if (ipc_call(server, &m, &r) == 0 && r.arg[0] > 0) {
+        if ((size_t)r.arg[0] < n) n = (size_t)r.arg[0];
+        char *p = mem_map(mh);
+        if ((long)p >= 0) {
+            out = malloc(n + 1);
+            if (out) { memcpy(out, p, n); out[n] = 0; *len = n; }
+            mem_unmap(p);
+        }
+    }
+    handle_close(mh);
+    return out;
+}

@@ -42,6 +42,7 @@ static inline int  port_recv_nb(int h, struct ipc_msg *m)       { return (int)sy
 static inline int  timer_set(int h, uint64_t ms, uint64_t period) { return (int)syscall3(SYS_TIMER, h, (long)ms, (long)period); }
 static inline int  fb_info(struct fb_info *out)       { return (int)syscall3(SYS_FB_INFO, (long)out, 0, 0); }
 static inline void *fb_map(void)                      { return (void *)syscall3(SYS_FB_MAP, 0, 0, 0); }
+static inline int  fb_mode(int w, int h)              { return (int)syscall3(SYS_FB_MODE, w, h, 0); }
 static inline int  port_call(int h, struct ipc_msg *m, int reply_h) { return (int)syscall3(SYS_PORT_CALL, h, (long)m, reply_h); }
 /* Sunucular icin: m'yi reply_h'ye cevap olarak gonder, sonra recv_h'den siradakini m'ye al. */
 static inline int  port_reply_wait(int reply_h, struct ipc_msg *m, int recv_h) {
@@ -52,6 +53,8 @@ static inline int  port_alive(int h)                  { return (int)syscall3(SYS
 static inline long spawn(const char *name)            { return syscall3(SYS_SPAWN, (long)name, (long)strlen(name), 0); }
 static inline long wait_pid(long pid)                 { return syscall3(SYS_WAIT, pid, 0, 0); }
 static inline int  proc_alive(long pid)               { return (int)syscall3(SYS_PROC_ALIVE, pid, 0, 0); }
+/* Sureci (ve alt sureclerini) durdur: sadece kendi baslattiklarin. Cikis kodu EXIT_KILLED. */
+static inline int  kill(long pid)                     { return (int)syscall3(SYS_KILL, pid, 0, 0); }
 static inline long time_now(void)                     { return syscall3(SYS_TIME, 0, 0, 0); }
 static inline long spawn_elf(const struct spawn_req *r) { return syscall3(SYS_SPAWN_ELF, (long)r, 0, 0); }
 
@@ -128,12 +131,18 @@ int   closedir(DIR *d);
 const char *strerror(int e);
 
 /* PyOs'a ozel yardimcilar */
-int   fs_usage(struct fs_usage *u);                 /* disk boyutu ve bos alan */
+int   fs_usage(struct fs_usage *u);                 /* disk boyutu ve bos alan (kok disk) */
+int   fs_usage_at(const char *path, struct fs_usage *u);   /* yolun bulundugu disk */
+int   fs_volume_of(const char *path);               /* 0: kok disk, 1: /disk1 (takiliysa)... */
 int   path_resolve(const char *path, char *out, size_t size);   /* mutlak, sade yol */
 /* Diskteki programi baslat. argv NULL ile biter; extra: "AD=DEGER" ekleri (NULL ile biter, NULL olabilir).
  * Surec numarasi ya da -hata (errno da ayarlanir). */
 long  spawn_program(const char *path, char *const argv[], char *const extra[]);
 int   kbd_getkey(uint32_t *key, uint8_t *mods);     /* klavyeden bir tus (basilma) */
+/* Ctrl+C basilinca tus yerine port'a CONSOLE_INTR_EVENT mesaji gelsin (terminal ya da
+ * metin konsolu). port = -1: birak. */
+int   console_intr(int port);
+#define CONSOLE_INTR_EVENT 0x1005
 
 void *malloc(size_t size);
 void  free(void *p);

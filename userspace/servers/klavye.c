@@ -63,6 +63,8 @@ static void push(struct key_event ev) {
 }
 
 static bool send_event(struct ipc_msg *m);
+static int  subscriber = -1;          /* pencere sunucusu: tum olaylar ona */
+static int  intr_port = -1;           /* Ctrl+C haberi bekleyen kabuk */
 
 /* ---- Tarama kodlarini cozme ---- */
 static int     extended;
@@ -101,6 +103,15 @@ static void handle_scancode(uint8_t sc) {
         key = shift ? map_shift[code] : map_normal[code];
     }
     if (!key) return;
+    /* Metin konsolunda program calisirken Ctrl+C: kabuga haber ver (programi o durdurur). */
+    if (!released && (mods & MOD_CTRL) && !(mods & (MOD_ALT | MOD_ALTGR)) && (key == 'c' || key == 'C')
+        && subscriber < 0 && intr_port >= 0) {
+        struct ipc_msg im;
+        msg_init(&im, KBD_INTR_EVENT);
+        if (port_send_nb(intr_port, &im) == 0) return;
+        handle_close(intr_port);
+        intr_port = -1;
+    }
     struct ipc_msg m;
     msg_init(&m, KBD_EVENT);
     m.arg[0] = key; m.arg[1] = mods; m.arg[2] = !released;
@@ -112,27 +123,26 @@ static void handle_scancode(uint8_t sc) {
 static struct ipc_msg waiters[MAX_WAITERS];
 static int waiter_count;
 
-static void answer(struct ipc_msg *req, struct key_event *ev) {
+static int answer(struct ipc_msg *req, struct key_event *ev) {
     struct ipc_msg resp;
     msg_init(&resp, KBD_READ);
     resp.arg[0] = ev->key;
     resp.arg[1] = ev->mods;
     resp.arg[2] = ev->pressed;
-    ipc_reply(req, &resp);
+    return ipc_reply(req, &resp);
 }
 
 static void serve_waiters(void) {
     while (waiter_count > 0 && q_tail != q_head) {
         struct key_event ev = queue[q_tail];
-        q_tail = (q_tail + 1) % QUEUE_SIZE;
-        answer(&waiters[0], &ev);
+        /* Bekleyen program durdurulduysa cevap gitmez: tus kaybolmasin, siradakine kalsin. */
+        if (answer(&waiters[0], &ev) == 0) q_tail = (q_tail + 1) % QUEUE_SIZE;
         for (int i = 1; i < waiter_count; i++) waiters[i - 1] = waiters[i];
         waiter_count--;
     }
 }
 
 /* ---- Abone (pencere sunucusu) ---- */
-static int subscriber = -1;
 
 static bool send_event(struct ipc_msg *m) {
     if (subscriber < 0) return false;
@@ -251,6 +261,14 @@ int main(void) {
             m.cap = -1;                          /* tutamagi sakliyoruz, kapatma */
             struct ipc_msg r; msg_init(&r, KBD_SUBSCRIBE);
             r.arg[0] = 0; r.arg[1] = mouse_ok; r.arg[2] = mouse_wheel;
+            ipc_reply(&m, &r);
+            break;
+        }
+        case KBD_INTR: {
+            if (intr_port >= 0) handle_close(intr_port);
+            intr_port = m.cap;
+            m.cap = -1;
+            struct ipc_msg r; msg_init(&r, KBD_INTR);
             ipc_reply(&m, &r);
             break;
         }

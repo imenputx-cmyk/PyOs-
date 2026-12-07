@@ -144,6 +144,10 @@ struct thread *thread_create_user(struct process *p, const char *name, uint64_t 
     if (!t) return NULL;
     if (!alloc_kernel_stack(t)) { kfree(t); return NULL; }
     t->proc = p;
+    /* Temiz FPU durumu: x87 kontrol sozcugu 0x37F, SSE MXCSR 0x1F80 (tum hatalar maskeli). */
+    t->fpu = (uint8_t *)(((uint64_t)t->fpu_area + 15) & ~15ull);
+    t->fpu[0] = 0x7F; t->fpu[1] = 0x03;
+    t->fpu[24] = 0x80; t->fpu[25] = 0x1F;
 
     struct regs *r = (struct regs *)(t->kstack_top - sizeof(struct regs));
     memset(r, 0, sizeof *r);
@@ -190,6 +194,10 @@ struct regs *schedule(struct regs *r) {
     }
 
     if (cur->state == THREAD_RUNNING) cur->state = THREAD_READY;
+    /* Kayan nokta / SSE yazmaclari: cekirdek bunlara dokunmadigi icin kullanici
+     * programinin degerleri hala yazmaclarda duruyor. Eskisini kaydet, yenisini yukle. */
+    if (cur->fpu) fpu_save(cur->fpu);
+    if (next->fpu) fpu_restore(next->fpu);
     /* Eski gorevi hemen kuyruga koyamayiz: hala onun yigininda calisiyoruz ve
      * baska bir cekirdek onu alip ayni yigini kullanmaya baslayabilir. Bu yuzden
      * "prev" olarak isaretliyoruz; yeni yigina gecince sched_after_switch() koyacak. */
@@ -299,10 +307,35 @@ void thread_exit(void) {
     panic("Ölü görev tekrar çalıştı");
 }
 
+bool thread_killed(void) {
+    struct thread *t = this_cpu()->current;
+    return t && t->proc && __atomic_load_n(&t->proc->killed, __ATOMIC_SEQ_CST);
+}
+
+void sched_interrupt(struct thread *t) {
+    uint64_t f = irq_save();
+    spin_lock(&sched_lock);
+    if (t->state == THREAD_BLOCKED) {
+        if (t->on_cpu) t->state = THREAD_READY;
+        else { ready_push(t); kick_idle_cpu(); }
+    } else if (t->state == THREAD_SLEEPING) {
+        t->wake_at = 0;                               /* after_switch onu listenin basina koyar */
+        if (!t->on_cpu) {
+            for (struct thread **pp = &sleep_head; *pp; pp = &(*pp)->next)
+                if (*pp == t) { *pp = t->next; break; }
+            ready_push(t); kick_idle_cpu();
+        }
+    }
+    spin_unlock(&sched_lock);
+    irq_restore(f);
+}
+
 void thread_prepare_block(void) {
     uint64_t f = irq_save();
     spin_lock(&sched_lock);
-    this_cpu()->current->state = THREAD_BLOCKED;
+    /* Durdurulan surec beklemeye girmesin (process_kill bayragi sched_lock'tan
+     * once koyar: ya biz bayragi goruruz ya da o bizi BLOCKED gorup uyandirir). */
+    if (!thread_killed()) this_cpu()->current->state = THREAD_BLOCKED;
     spin_unlock(&sched_lock);
     irq_restore(f);
 }
@@ -398,6 +431,8 @@ size_t sched_snapshot(struct thread_info *out, size_t max) {
 
 /* ---- Bekleme kuyruklari ---- */
 
+void waitq_wake_one(struct waitq *wq);
+
 void waitq_sleep(struct waitq *wq, void *lock_ptr) {
     spinlock_t *lock = lock_ptr;
     struct thread *t = this_cpu()->current;
@@ -411,6 +446,21 @@ void waitq_sleep(struct waitq *wq, void *lock_ptr) {
     spin_unlock(lock);
     thread_yield();                 /* kesmeler kapali; int ile yine de calisir */
     spin_lock(lock);
+    /* Uyandiran bizi kuyruktan cikarmadiysa (orn. surec durduruldugu icin
+     * uyandik) kendimiz cikalim: kuyrukta olu gorev kalmasin. */
+    struct thread *prev = NULL;
+    bool found = false;
+    for (struct thread *x = wq->head; x; prev = x, x = x->wait_next) {
+        if (x != t) continue;
+        if (prev) prev->wait_next = x->wait_next; else wq->head = x->wait_next;
+        if (wq->tail == x) wq->tail = prev;
+        x->wait_next = NULL;
+        found = true;
+        break;
+    }
+    /* Uyandirma bize geldi ama surecimiz kapaniyor: uyandirmayi siradakine aktar,
+     * yoksa ayni kuyrukta bekleyen baska bir gorev bosuna bekler. */
+    if (!found && thread_killed()) waitq_wake_one(wq);
 }
 
 static struct thread *waitq_pop(struct waitq *wq) {

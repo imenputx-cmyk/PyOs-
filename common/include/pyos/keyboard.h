@@ -23,6 +23,8 @@ enum {
 /* Protokol */
 #define KBD_READ        1   /* siradaki tus olayi -> arg[0]=tus, arg[1]=degistiriciler, arg[2]=basildi mi */
 #define KBD_SUBSCRIBE   2   /* cap = port: bundan sonra tum tus ve fare olaylari bu porta gonderilir */
+#define KBD_INTR        3   /* cap = port: Ctrl+C tus olarak degil KBD_INTR_EVENT olarak bu porta gider (cap yok: birak) */
+#define KBD_INTR_EVENT 0x1005  /* (surucu -> kabuk) Ctrl+C basildi (CON_INTR_EVENT ile ayni) */
 /* Surucunun aboneye gonderdigi olaylar: baska protokollerle karismasin diye yuksek numaralar
  * (abone, yani pencere sunucusu, ayni porttan uygulama isteklerini de alir). */
 #define KBD_EVENT  0x1003   /* (surucu -> abone) arg[0]=tus, arg[1]=degistiriciler, arg[2]=basildi mi */

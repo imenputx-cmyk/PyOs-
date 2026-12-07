@@ -37,7 +37,9 @@ def main():
     ap.add_argument('--smp', default='4')
     ap.add_argument('--settle', type=float, default=1.0, help='yazdiktan sonra beklenecek saniye')
     ap.add_argument('--disk', help='SATA diski olarak takilacak kalip (degistirilir!)')
+    ap.add_argument('--disk2', help='ikinci SATA diski (disk1)')
     ap.add_argument('--uefi', help='UEFI aygit yazilimi (OVMF) dosyasi')
+    ap.add_argument('--vga', help='ekran karti (ornek: none,bochs-display ya da virtio)')
     ap.add_argument('--screen-w', type=int, default=1280)
     ap.add_argument('--screen-h', type=int, default=800)
     args = ap.parse_args()
@@ -49,7 +51,11 @@ def main():
         '-monitor', f'unix:{mon},server,nowait', '-no-reboot']
         + (['-drive', f'file={args.disk},format=raw,if=none,id=disk0',
             '-device', 'ide-hd,drive=disk0,bus=ide.0'] if args.disk else [])
-        + (['-drive', f'if=pflash,format=raw,readonly=on,file={args.uefi}'] if args.uefi else []))
+        + (['-drive', f'file={args.disk2},format=raw,if=none,id=disk1',
+            '-device', 'ide-hd,drive=disk1,bus=ide.1'] if args.disk2 else [])
+        + (['-drive', f'if=pflash,format=raw,readonly=on,file={args.uefi}'] if args.uefi else [])
+        + ((['-vga', 'none', '-device', args.vga.split(',', 1)[1]] if args.vga.startswith('none,')
+            else ['-vga', args.vga]) if args.vga else []))
     try:
         for _ in range(300):
             time.sleep(0.1)

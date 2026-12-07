@@ -71,6 +71,7 @@ static const struct app apps[] = {
     { "Dosyalar",    "dosyalar" },
     { "Not Defteri", "editor"   },
     { "Yılan",       "yilan"    },
+    { "Ekran",       "ekran"    },
 };
 #define APP_COUNT ((int)(sizeof apps / sizeof apps[0]))
 static bool menu_open;
@@ -248,6 +249,14 @@ static void draw_app_icon(struct canvas *c, int x, int y, int s, int app) {
         for (int i = 0; i < 6; i++)
             gfx_round(c, x + path[i][0] * q - q / 2 + 2, y + path[i][1] * q - q / 2 + 2, q, q, q / 3, i == 5 ? TH_GREEN : RGB(0x3a, 0xa0, 0x6f));
         gfx_disc(c, x + q + 2, y + q + 2, q / 4 > 1 ? q / 4 : 1, TH_RED);
+        break;
+    }
+    case 4: {                                     /* ekran: monitor ve ayak */
+        int mh = s * 2 / 3;
+        gfx_round(c, x, y + s / 10, s, mh, s / 10, RGB(0x2a, 0x30, 0x3c));
+        gfx_round(c, x + s / 12, y + s / 10 + s / 12, s - s / 6, mh - s / 6, 2, TH_ACCENT);
+        gfx_fill(c, x + s / 2 - s / 16, y + s / 10 + mh, s / 8 > 1 ? s / 8 : 1, s / 8, RGB(0x8a, 0x90, 0x9c));
+        gfx_round(c, x + s / 4, y + s / 10 + mh + s / 8, s / 2, s / 12 > 1 ? s / 12 : 2, 1, RGB(0x8a, 0x90, 0x9c));
         break;
     }
     }
@@ -467,6 +476,95 @@ static void begin_logout(void) {
     struct ipc_msg m;
     for (int i = 0; i < MAX_WIN; i++)
         if (wins[i].used) { msg_init(&m, GUI_EV_CLOSE); send_event(&wins[i], &m); }
+}
+
+/* ================= Cozunurluk ================= */
+
+#define MODE_FILE "/ekran.txt"
+
+static void save_mode(void) {
+    int fd = open(MODE_FILE, O_WRONLY | O_CREAT | O_TRUNC);
+    if (fd < 0) return;
+    char buf[32];
+    int n = snprintf(buf, sizeof buf, "%dx%d\n", W, H);
+    write(fd, buf, (size_t)n);
+    close(fd);
+}
+
+/* Ekran kartini yeni cozunurluge al: ekran bellegi, arka tampon ve duvar kagidi
+ * yeniden hazirlanir, pencereler ekrana sigdirilir. */
+static int set_mode(int nw, int nh) {
+    if (nw == W && nh == H) return 0;
+    if (nw < 640 || nh < 480 || nw > GUI_MAX_W || nh > GUI_MAX_H) return -E_INVAL;
+    uint32_t *nback = malloc((size_t)nw * nh * 4);
+    uint32_t *nwall = malloc((size_t)nw * (nh - BAR_H) * 4);
+    if (!nback || !nwall) { free(nback); free(nwall); return -E_NOMEM; }
+    int r = fb_mode(nw, nh);                      /* hata: cekirdek eski modda birakir */
+    struct fb_info fi;
+    uint32_t *nfb = NULL;
+    if (r == 0) {
+        if (fb_info(&fi) == 0 && (int)fi.width == nw && (int)fi.height == nh) nfb = fb_map();
+        if (!nfb || (long)nfb < 0) {              /* olmadi: eski moda don */
+            r = nfb ? (int)(long)nfb : -E_INVAL;
+            nfb = NULL;
+            fb_mode(W, H);
+            uint32_t *o = fb_map();
+            if ((long)o > 0) { mem_unmap(fb); fb = o; }
+        }
+    }
+    if (!nfb) { free(nback); free(nwall); return r; }
+    mem_unmap(fb);
+    fb = nfb; fb_stride = (int)(fi.pitch / 4);
+    free(back); free(wallpaper);
+    back = nback; wallpaper = nwall;
+    W = nw; H = nh; desk_h = H - BAR_H;
+    gfx_init(&bc, back, W, H, W);
+    make_wallpaper();
+
+    /* fare ve menuler */
+    if (mx >= W) mx = W - 1;
+    if (my >= H) my = H - 1;
+    menu_open = false; menu_hover = -1; bar_hover = -1;
+    drag = sizing = capture = -1;
+
+    /* pencereler: buyutulmusler yeni ekrani doldurur, digerleri ekranda kalir */
+    for (int i = 0; i < MAX_WIN; i++) {
+        struct win *w = &wins[i];
+        if (!w->used) continue;
+        if (w->maximized) {
+            struct ipc_msg m;
+            msg_init(&m, GUI_EV_RESIZE);
+            w->maximized = false;                 /* GUI_RESIZE gelince tekrar buyutulmus olur */
+            w->pend_x = 1; w->pend_y = TITLE_H + 1;
+            w->move_pending = true;
+            m.arg[1] = W - 2; m.arg[2] = desk_h - TITLE_H - 2;
+            send_event(w, &m);
+        }
+        if (w->x + w->w + 1 > W) w->x = W - w->w - 1;
+        if (w->y + w->h + 1 > desk_h) w->y = desk_h - w->h - 1;
+        if (w->x < 1) w->x = 1;
+        if (w->y < TITLE_H + 1) w->y = TITLE_H + 1;
+        if (w->restore.x + w->restore.w > W) w->restore.x = W - w->restore.w > 1 ? W - w->restore.w : 1;
+        if (w->restore.y + w->restore.h > desk_h) w->restore.y = desk_h - w->restore.h > TITLE_H + 1 ? desk_h - w->restore.h : TITLE_H + 1;
+    }
+    ndamage = 0;
+    add_damage(rect_make(0, 0, W, H));
+    printf("pencere: çözünürlük %dx%d\n", W, H);
+    return 0;
+}
+
+static void load_mode(void) {
+    char buf[32] = { 0 };
+    int fd = open(MODE_FILE, O_RDONLY);
+    if (fd < 0) return;
+    read(fd, buf, sizeof buf - 1);
+    close(fd);
+    int w = 0, h = 0;
+    char *p = buf;
+    while (*p >= '0' && *p <= '9') w = w * 10 + (*p++ - '0');
+    if (*p++ != 'x') return;
+    while (*p >= '0' && *p <= '9') h = h * 10 + (*p++ - '0');
+    if (w && h) set_mode(w, h);
 }
 
 /* ================= Fare ================= */
@@ -722,6 +820,10 @@ static void drop_client(struct client *cl) {
     cl->used = false;
 }
 
+/* Pano (kopyala / yapistir) */
+static char  *clip;
+static size_t clip_len;
+
 static int64_t map_pixels(int memh, int w, int h, uint32_t **px) {
     if (memh < 0) return -E_INVAL;
     if (w <= 0 || h <= 0 || w > GUI_MAX_W || h > GUI_MAX_H) return -E_INVAL;
@@ -832,6 +934,35 @@ static int64_t handle_request(struct ipc_msg *m) {
         if (w) activate((int)(w - wins));
         return 0;
     }
+    case GUI_CLIP_SET: {
+        /* Pano: metni kendi bellegimize kopyala (gonderen kapansa da kalsin). */
+        size_t n = (size_t)m->arg[0];
+        if (n > GUI_CLIP_MAX) return -E_INVAL;
+        if (n == 0) { free(clip); clip = NULL; clip_len = 0; return 0; }
+        if (m->cap < 0 || mem_size(m->cap) < (long)n) return -E_INVAL;
+        char *src = mem_map(m->cap);
+        if ((long)src < 0) return (long)src;
+        char *copy = malloc(n);
+        if (copy) { memcpy(copy, src, n); free(clip); clip = copy; clip_len = n; }
+        mem_unmap(src);
+        return copy ? 0 : -E_NOMEM;
+    }
+    case GUI_SET_MODE: {
+        if (!m->arg[0] && !m->arg[1]) return fb_mode(0, 0);
+        int r = set_mode((int)m->arg[0], (int)m->arg[1]);
+        if (r == 0) save_mode();
+        return r;
+    }
+    case GUI_CLIP_GET: {
+        if (m->cap >= 0 && clip_len) {
+            long room = mem_size(m->cap);
+            char *dst = mem_map(m->cap);
+            if ((long)dst < 0) return (long)dst;
+            memcpy(dst, clip, clip_len < (size_t)room ? clip_len : (size_t)room);
+            mem_unmap(dst);
+        }
+        return (int64_t)clip_len;
+    }
     }
     return -E_NOSYS;
 }
@@ -903,6 +1034,7 @@ int main(void) {
 
     gfx_init(&bc, back, W, H, W);
     make_wallpaper();
+    load_mode();                                  /* kayitli cozunurluk (ekran uygulamasi) */
     mx = W / 2; my = H / 2;
     update_clock();
     subscribe_input();

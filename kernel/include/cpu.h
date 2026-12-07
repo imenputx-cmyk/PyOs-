@@ -35,6 +35,24 @@ static inline void irq_restore(uint64_t f) {
     if (f & (1 << 9)) __asm__ volatile ("sti" ::: "memory");
 }
 
+/* FPU/SSE: kayan noktali sayi ve SSE yazmaclari (x87, XMM0-15, MXCSR).
+ * Cekirdek bu yazmaclari hic kullanmaz (-mno-sse); sadece gorev degisiminde
+ * kullanici programlarininkileri 512 baytlik bir alana kaydeder ve geri yukler. */
+#define FPU_AREA_SIZE 512
+static inline void fpu_cpu_init(void) {
+    uint64_t cr0, cr4;
+    __asm__ volatile ("mov %%cr0, %0" : "=r"(cr0));
+    cr0 &= ~((1ull << 2) | (1ull << 3));         /* EM=0 (FPU var), TS=0 */
+    cr0 |= (1ull << 1) | (1ull << 5);            /* MP=1, NE=1 (hatalar kesme olarak) */
+    __asm__ volatile ("mov %0, %%cr0" : : "r"(cr0));
+    __asm__ volatile ("mov %%cr4, %0" : "=r"(cr4));
+    cr4 |= (1ull << 9) | (1ull << 10);           /* OSFXSR (SSE acik), OSXMMEXCPT (#XM) */
+    __asm__ volatile ("mov %0, %%cr4" : : "r"(cr4));
+    __asm__ volatile ("fninit");
+}
+static inline void fpu_save(void *area)    { __asm__ volatile ("fxsave64 (%0)"  : : "r"(area) : "memory"); }
+static inline void fpu_restore(void *area) { __asm__ volatile ("fxrstor64 (%0)" : : "r"(area) : "memory"); }
+
 /* Bir sonraki kesmeye kadar uyu (kesmeler acik olmali). */
 static inline void cpu_wait(void) { __asm__ volatile ("sti; hlt" ::: "memory"); }
 static inline void cpu_pause(void) { __asm__ volatile ("pause"); }

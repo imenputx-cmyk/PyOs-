@@ -6,6 +6,24 @@ x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdek
 
 Şu an çalışanlar:
 
+- **Aşama 6 eksiklerinin giderilmesi:**
+  - **Ctrl+C programı durdurur:** Terminalde ya da metin konsolunda çalışan program (ve onun başlattığı
+    programlar) durdurulur, kabuk `^C` yazıp devam eder. Uyuyan, mesaj bekleyen ya da işlemciyi
+    meşgul eden programlarda çalışır. Çekirdek kabuğunda `durdur <numara>` da aynı işi yapar.
+  - **Birden çok disk:** `ahci` en fazla 4 SATA diski `disk0`…`disk3` adlarıyla sunar. İlk disk kök
+    klasördür (`/`); diğerleri için birer `dosya` sunucusu açılır ve `/disk1`, `/disk2`… klasörlerine
+    bağlanır. `df` hepsini gösterir; `mv` diskler arasında kopyalayıp siler.
+  - **Kayan noktalı sayılar (FPU/SSE):** Görev değişiminde yazmaçlar (`fxsave`/`fxrstor`) saklanır.
+    Programlar `double`, `<math.h>` (`sqrt`, `sin`, `cos`…) ve `printf("%.2f")` kullanabilir.
+  - **Pano ve metin seçme:** Not Defteri'nde fareyle ya da Shift+oklarla seçme, çift tıklayınca kelime
+    seçme, Ctrl+C/X/V/A. Terminalde fareyle seçilen metin Ctrl+Shift+C ile kopyalanır, Ctrl+Shift+V ya da
+    sağ tıkla yapıştırılır. Pano tüm uygulamalarda ortaktır (`gui_clip_set`/`gui_clip_get`).
+  - **Ekran çözünürlüğü:** Yeni **Ekran** uygulamasından 800×600 ile 1920×1080 arasında çözünürlük
+    seçilir. Pencere sunucusu ekran kartını (QEMU/Bochs/VirtualBox VBE) yeni moda alır, pencereleri
+    sığdırır ve seçimi `/ekran.txt` dosyasına kaydeder. Oturum kapanınca konsol açılış çözünürlüğüne döner.
+
+![Ekran Ayarları: çözünürlük 1024×768'e alındı](docs/ekran-cozunurluk.png)
+
 - **Masaüstü (aşama 6):**
   - Disk varsa açılışta kendiliğinden başlar. `pencere` sunucusu ekranı çekirdekten devralır ve
     tüm pencereleri kendisi çizer (gölgeler, başlık çubukları, duvar kâğıdı, görev çubuğu, saat).
@@ -24,6 +42,7 @@ x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdek
     Programlara çift tıklayınca çalışır, metin dosyaları Not Defteri'nde açılır.
   - `editor` (Not Defteri): satır numaralı metin düzenleyici, Ctrl+S ile kaydetme.
   - `yilan`: Yılan oyunu. En yüksek puan diske kaydedilir.
+  - `ekran`: Ekran Ayarları, çözünürlük seçimi.
 - **Zamanlayıcılar:** Programlar çekirdekten "her N ms'de bir mesaj gönder" isteyebilir
   (imleç yanıp sönmesi, oyun, saat bunu kullanır).
 - **Disk ve dosyalar:**
@@ -73,7 +92,8 @@ make        # çekirdeği, build/pyos.iso kalıbını ve build/disk.img diskini 
 make disk       # sadece disk kalıbını yeniden oluşturur (64 MiB, FAT32)
 make run        # QEMU'da 4 çekirdekle, diskle çalıştırır (BIOS); çekirdek mesajları terminalde görünür
 make run-uefi   # QEMU'da UEFI ile çalıştırır
-make test       # otomatik deneme: disksiz açılış; diskle masaüstü, terminalde komutlar, oturumu kapatma
+make test       # otomatik deneme: disksiz açılış; diskle masaüstü, terminalde komutlar, oturumu kapatma;
+                # Ctrl+C, pano, ikinci disk ve çözünürlük değiştirme
 make clean      # derleme çıktılarını siler
 ```
 
@@ -92,12 +112,13 @@ Diski sıfırlamak için `make disk` yazın.
 | `echo` (`yaz`) | Metin yazar; `echo merhaba > dosya.txt`, `>>` sona ekler |
 | `mkdir [-p]` (`klasör`), `touch` (`oluştur`) | Klasör ve boş dosya oluşturur |
 | `rm [-r]` (`sil`), `mv` (`taşı`), `cp` (`kopyala`) | Silme, taşıma/yeniden adlandırma, kopyalama |
-| `df` (`disk`), `date` (`tarih`) | Disk doluluğu, tarih ve saat (Türkiye saati) |
+| `df` (`disk`), `date` (`tarih`) | Tüm disklerin doluluğu, tarih ve saat (Türkiye saati) |
 | `clear` (`temizle`), `exit` (`çıkış`) | Ekranı temizler; kabuktan çıkar (terminalde pencereyi kapatır) |
 | `<program> [argüman...]` | `/bin/<program>` dosyasını çalıştırır, bitmesini bekler. Çıktısı da `>` ile dosyaya yönlendirilebilir |
 
 Tırnak içindeki boşluklar tek argüman sayılır: `mkdir "yeni klasör"`.
-Tab adı tamamlar, ↑/↓ geçmişte gezinir, Ctrl+L ekranı temizler, Ctrl+C satırı iptal eder.
+Tab adı tamamlar, ↑/↓ geçmişte gezinir, Ctrl+L ekranı temizler. Ctrl+C yazılan satırı iptal eder;
+bir program çalışıyorsa onu durdurur.
 
 ## Çekirdek kabuğu komutları
 
@@ -112,6 +133,7 @@ kendi deneme kabuğu açılır.
 | `görevler` | Çalışan görevler (hangi çekirdekte, ne durumda) |
 | `programlar` | Çalıştırılabilir kullanıcı programları |
 | `süreçler` | Çalışan kullanıcı süreçleri |
+| `durdur <numara>` | Bir süreci (ve başlattığı süreçleri) durdurur |
 | `servisler` | Açılış servisleri, yeniden başlatma sayıları, isim sunucusundaki kayıtlar |
 | `çalıştır <ad> [ad...]` | Programları aynı anda çalıştırır ve bitmelerini bekler |
 | `masaüstü` | Masaüstünü (pencere sunucusunu) açar |
@@ -136,12 +158,15 @@ kendi deneme kabuğu açılır.
 | `ipc-test` | Bir `yanki` sunucusu başlatır, ona 20 000 istek gönderir ve mesajlaşma hızını ölçer |
 | `kabuk` | Kullanıcı kabuğu (yukarıda) |
 | `say` | Dosyalardaki satır, kelime, harf ve bayt sayısı (Unix'teki `wc` gibi) |
-| `disk-bilgi` | Disk modeli, bölüm tablosu ve okuma hızı |
+| `disk-bilgi [numara]` | Disk modeli, bölüm tablosu ve okuma hızı (`disk-bilgi 1`: ikinci disk) |
 | `dosya-test` | Dosya sistemini 34 adımda dener: Türkçe uzun adlar, büyük dosyalar, taşıma, silme |
 | `terminal` | Masaüstü terminali. `terminal /bin/program argüman` tek bir programı pencerede çalıştırır |
 | `dosyalar` | Dosya yöneticisi (Backspace üst klasör, F2 ad değiştir, Delete sil, Ctrl+N yeni klasör) |
-| `editor` | Not Defteri: `editor dosya.txt`. Ctrl+S kaydet, Ctrl+Q çık |
+| `editor` | Not Defteri: `editor dosya.txt`. Ctrl+S kaydet, Ctrl+Q çık, Ctrl+C/X/V/A pano |
 | `yilan` | Yılan oyunu: oklar ya da W A S D, Boşluk başla, P duraklat |
+| `ekran` | Ekran Ayarları: çözünürlük seçimi (oklar ve Enter ya da fare) |
+| `bekle [-y] <saniye>` | Bekler (`-y`: işlemciyi meşgul ederek). Ctrl+C denemesi için |
+| `fpu-test` | Kayan noktalı sayı yazmaçlarının görev değişiminde korunduğunu dener |
 
 ## Servisler (`userspace/servers/`)
 
@@ -149,9 +174,9 @@ kendi deneme kabuğu açılır.
 |---|---|
 | `isimler` | İsim sunucusu: `klavye` gibi adları portlara bağlar |
 | `klavye` | PS/2 klavye (Türkçe Q) ve fare sürücüsü. Olayları abone olan programa (masaüstünde `pencere`) mesajla gönderir |
-| `pencere` | Pencere sunucusu: ekranı devralır, pencereleri birleştirir, fare ve klavyeyi odaktaki pencereye iletir, görev çubuğu ve Başlat menüsü |
-| `ahci` | SATA disk sürücüsü. Çekirdek ona yalnızca kendi PCI aygıtının yazmaçlarını, DMA belleğini ve MSI kesmesini verir. `disk0` adıyla kaydolur |
-| `dosya` | FAT32 dosya sistemi sunucusu. `disk0`'ı kullanır, `dosya` adıyla kaydolur |
+| `pencere` | Pencere sunucusu: ekranı devralır, pencereleri birleştirir, fare ve klavyeyi odaktaki pencereye iletir, görev çubuğu ve Başlat menüsü, pano, çözünürlük değiştirme |
+| `ahci` | SATA disk sürücüsü. Çekirdek ona yalnızca kendi PCI aygıtının yazmaçlarını, DMA belleğini ve MSI kesmesini verir. Bulduğu diskleri `disk0`…`disk3` adlarıyla kaydeder |
+| `dosya` | FAT32 dosya sistemi sunucusu. `disk0` için `dosya`, diğer diskler için `dosya1`… adıyla kaydolur (`/disk1`…) |
 | `yanki` | Gelen mesajı geri gönderen deneme sunucusu (`ipc-test` kullanır) |
 
 Masaüstü programı yazmak için `#include <gui.h>`:
@@ -215,13 +240,12 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 - [x] **Aşama 4:** Mikroçekirdeğe geçiş: IPC, isim sunucusu, kullanıcı alanında sürücüler
 - [x] **Aşama 5:** AHCI disk, FAT32, kabuk
 - [x] **Aşama 6:** Fare, pencere yöneticisi, terminal, dosya yöneticisi, editör, oyun
+  - [x] Eksikler: Ctrl+C ile durdurma, birden çok disk, FPU/SSE, pano ve seçme, çözünürlük değiştirme
 - [ ] **Aşama 7:** USB, NVMe, ses, ağ (lwIP)
 
 ### Bilinen eksikler
 
-- Ctrl+C, çalışan bir programı durdurmaz; sadece yazılan satırı iptal eder.
-- Yalnızca ilk SATA diski (`disk0`) kullanılır.
-- Görev değişiminde FPU/SSE yazmaçları henüz saklanmıyor. Programlar kayan noktalı sayı kullanmamalı
-  (çizim kütüphanesi sadece tam sayı kullanır).
-- Pano (kopyala/yapıştır) ve Not Defteri'nde metin seçme yok.
-- Tek ekran çözünürlüğü: bootloader'ın verdiği çözünürlük kullanılır.
+- Çözünürlük sadece QEMU/Bochs/VirtualBox'ın VBE uyumlu ekran kartlarında değiştirilebilir; diğer
+  kartlarda açılış çözünürlüğü kullanılır (Ekran uygulaması bunu söyler).
+- Diskler açılışta bulunur; sonradan takılan disk görülmez. Disk başına sadece ilk FAT32 bölümü kullanılır.
+- Ctrl+C, programın açtığı dosyaları kaydetmeden kapatır (Unix'teki gibi programa haber verilmez).

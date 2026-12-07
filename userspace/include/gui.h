@@ -57,6 +57,14 @@ int  gui_wait(struct gui_event *ev);                  /* olay gelene kadar bekle
 int  gui_poll(struct gui_event *ev);                  /* olay yoksa hemen -E_AGAIN */
 void gui_timer(int ms, int period_ms);                /* ms sonra (sonra her period_ms'de) GUI_EV_TIMER */
 
+/* Pano (kopyala / yapistir): tum uygulamalar ortak kullanir */
+int   gui_clip_set(const char *text, size_t len);    /* 0 ya da -hata */
+char *gui_clip_get(size_t *len);                      /* malloc'lu, sonu '\0'; bossa NULL (free edin) */
+
+/* Ekran cozunurlugu (pencere sunucusu ayarlar ve diske kaydeder).
+ * gui_set_mode(0, 0): kart destekliyor mu (0 ya da -E_NOSYS). */
+int   gui_set_mode(int w, int h);
+
 /* Kucuk yardimcilar */
 void gui_button(struct canvas *c, struct rect r, const char *label, bool hover, bool primary);
 bool gui_ctrl(const struct gui_event *ev, char letter);   /* Ctrl+harf basildi mi */

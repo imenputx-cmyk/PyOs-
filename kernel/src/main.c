@@ -92,6 +92,7 @@ static void draw_desktop(void) {
 
 /* Pencere sunucusu ekrani biraktiginda (cikti ya da coktu) */
 void screen_restore(void) {
+    fb_restore_boot_mode();                /* konsol acilis cozunurlugunde cizer */
     console_set_suspended(false);
     draw_frame();
     console_redraw();

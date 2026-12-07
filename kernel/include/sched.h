@@ -12,6 +12,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <cpu.h>
 
 #define TIME_SLICE_MS   10
 #define KERNEL_STACK_PAGES 4          /* 16 KiB */
@@ -36,6 +37,8 @@ struct thread {
     bool              on_cpu;          /* bir cekirdekte calisiyor ya da yeni birakildi */
     bool              handoff;         /* birazdan bekleyecek: uyandirdigini ayni cekirdekte calistir */
     bool              donated;         /* devirle uyandi: uyandiranin kalan sure dilimini kullanir */
+    uint8_t          *fpu;             /* kullanici gorevi: FPU/SSE yazmaclari (16 bayt hizali), cekirdek: NULL */
+    uint8_t           fpu_area[FPU_AREA_SIZE + 16];
     struct thread    *next;            /* hazir / uyku kuyrugu baglantisi */
     struct thread    *all_next;        /* tum gorevler listesi */
     struct thread    *wait_next;       /* bekleme kuyrugu baglantisi */
@@ -78,6 +81,10 @@ __attribute__((noreturn)) void thread_exit(void);
  * thread_yield(). Olay olunca baskasi thread_unblock() cagirir. */
 void           thread_prepare_block(void);
 void           thread_unblock(struct thread *t);
+/* Gorevi durdurulmak uzere uyandir (bekliyor/uyuyorsa). */
+void           sched_interrupt(struct thread *t);
+/* Mevcut gorevin sureci durduruldu mu? (bekleme donguleri bunu kontrol eder) */
+bool           thread_killed(void);
 /* Istek/cevap islemi bitti: devredilen gorev hala bekliyorsa bos bir cekirdegi uyandir. */
 void           sched_handoff_finish(void);
 

@@ -21,6 +21,10 @@
 #define GUI_SCREEN    6   /* -> arg0 = ekran gen., arg1 = kullanilabilir yukseklik           */
 #define GUI_RESIZE    7   /* cap = yeni bellek, arg0 = no, arg1 = gen., arg2 = yuk.            */
 #define GUI_FOCUS     8   /* arg0 = no: pencereyi one getir                                  */
+#define GUI_CLIP_SET  9   /* pano: cap = bellek nesnesi (metin), arg0 = bayt (0 = bosalt)     */
+#define GUI_CLIP_GET 10   /* pano: cap = bellek nesnesi (yoksa sadece boyut) -> arg0 = bayt  */
+#define GUI_CLIP_MAX (1024 * 1024)
+#define GUI_SET_MODE 11   /* ekran cozunurlugu: arg0 = gen., arg1 = yuk. (0, 0: sadece destekleniyor mu) */
 
 /* GUI_CREATE bayraklari */
 #define GUI_RESIZABLE 1   /* uygulama GUI_EV_RESIZE'i destekler: buyutme dugmesi ve kose tutamagi */

@@ -6,6 +6,9 @@
  * Terminal metni hucrelere yerlestirir, ANSI renk kodlarini isler ve cizer.
  *
  * Fare tekerlegi ya da Shift+PgUp/PgDn ile eski satirlara bakilabilir.
+ * Fareyle surukleyerek metin secilir (birakinca panoya kopyalanir);
+ * Ctrl+Shift+C kopyalar, Ctrl+Shift+V ya da sag tik yapistirir.
+ * Ctrl+C calisan programi durdurur.
  *
  * "terminal /bin/program arg..." kabuk yerine o programi calistirir; program
  * bitince pencere bir tusa basilana kadar acik kalir (dosya yoneticisi kullanir). */
@@ -36,8 +39,16 @@ static bool single, finished;          /* tek program kipi ve program bitti mi *
 static struct ipc_msg readers[MAX_READERS];
 static int nreaders;
 struct key { uint32_t key; int mods; };
-static struct key keys[128];
+#define KEYQ 1024                         /* yapistirma icin genis */
+static struct key keys[KEYQ];
 static int khead, ktail;
+static uint64_t dropped;                  /* gecmisin basindan atilan satir sayisi */
+
+/* Secim: mutlak satir (dropped + mantiksal satir) ve sutun */
+struct pos { int64_t line; int col; };
+static struct pos sel_a, sel_b;
+static bool selecting, has_sel;
+static int intr_port = -1;                /* Ctrl+C haberi bekleyen kabuk (CON_INTR) */
 
 static struct cell *line_at(int logical) { return lines[(first + logical) % MAX_LINES]; }
 static struct cell *screen_line(int r) { return line_at(count - rows + r); }   /* imlec satirlari */
@@ -47,7 +58,7 @@ static void clear_line(struct cell *l) { for (int i = 0; i < MAX_COLS; i++) l[i]
 
 static void new_line(void) {                 /* en alta bos satir ekle (gerekirse en eskisini at) */
     if (count < MAX_LINES) count++;
-    else first = (first + 1) % MAX_LINES;
+    else { first = (first + 1) % MAX_LINES; dropped++; }
     clear_line(line_at(count - 1));
     all_dirty = true;
 }
@@ -156,13 +167,85 @@ static void write_text(const char *s, size_t n) {
     if (scroll) { scroll = 0; all_dirty = true; }   /* yeni cikti: en alta don */
 }
 
+/* ---- Secim ve pano ---- */
+
+static void scroll_by(int n);
+static void serve_readers(void);
+
+static bool pos_less(struct pos a, struct pos b) { return a.line < b.line || (a.line == b.line && a.col < b.col); }
+
+static void sel_order(struct pos *a, struct pos *b) {
+    *a = sel_a; *b = sel_b;
+    if (pos_less(*b, *a)) { struct pos t = *a; *a = *b; *b = t; }
+}
+
+static bool selected(int64_t line, int col) {
+    if (!has_sel) return false;
+    struct pos a, b;
+    sel_order(&a, &b);
+    struct pos p = { line, col };
+    return !pos_less(p, a) && pos_less(p, b);
+}
+
+static struct pos pos_at(int x, int y) {          /* pencere koordinati -> metin konumu */
+    int r = (y - PAD / 2) / FONT_H, c = (x - PAD + FONT_W / 2) / FONT_W;
+    if (r < 0) r = 0;
+    if (r >= rows) r = rows - 1;
+    if (c < 0) c = 0;
+    if (c > cols) c = cols;
+    return (struct pos){ (int64_t)dropped + count - rows + r - scroll, c };
+}
+
+static void copy_selection(void) {
+    if (!has_sel) return;
+    struct pos a, b;
+    sel_order(&a, &b);
+    if (a.line < (int64_t)dropped) a = (struct pos){ (int64_t)dropped, 0 };   /* gecmisten dusmus */
+    size_t cap = (size_t)(b.line - a.line + 1) * (MAX_COLS * 4 + 1) + 1, n = 0;
+    char *buf = malloc(cap);
+    if (!buf) return;
+    for (int64_t ln = a.line; ln <= b.line; ln++) {
+        struct cell *l = line_at((int)(ln - (int64_t)dropped));
+        int from = ln == a.line ? a.col : 0, to = ln == b.line ? b.col : cols;
+        int last = to;                            /* satir sonundaki bosluklari alma */
+        while (last > from && (!l[last - 1].cp || l[last - 1].cp == ' ')) last--;
+        for (int x = from; x < last; x++) n += utf8_encode(l[x].cp ? l[x].cp : ' ', buf + n);
+        if (ln < b.line) buf[n++] = '\n';
+    }
+    if (n) gui_clip_set(buf, n);
+    free(buf);
+}
+
+static void push_key(uint32_t key, int mods) {
+    if ((khead + 1) % KEYQ != ktail) { keys[khead] = (struct key){ key, mods }; khead = (khead + 1) % KEYQ; }
+}
+
+static void paste(void) {
+    size_t n;
+    char *t = gui_clip_get(&n);
+    if (!t) return;
+    for (const char *p = t, *end = t + n; p < end && *p; ) {
+        uint32_t cp = utf8_decode(&p);
+        if (cp == '\n') push_key(KEY_ENTER, 0);
+        else if (cp == '\t') push_key(KEY_TAB, 0);
+        else if (cp >= 0x20) push_key(cp, 0);
+    }
+    free(t);
+    scroll_by(-scroll);
+    serve_readers();
+}
+
 /* ---- Cizim ---- */
 
 static void draw_row(int r) {
     struct canvas *c = &win->c;
     int y = PAD / 2 + r * FONT_H;
     gfx_fill(c, 0, y, win->w, FONT_H, RGB(0x12, 0x14, 0x19));
-    struct cell *l = line_at(count - rows + r - scroll);
+    int logical = count - rows + r - scroll;
+    struct cell *l = line_at(logical);
+    if (has_sel)
+        for (int x = 0; x < cols; x++)
+            if (selected((int64_t)dropped + logical, x)) gfx_fill(c, PAD + x * FONT_W, y, FONT_W, FONT_H, TH_SELECT);
     for (int x = 0; x < cols; x++)
         if (l[x].cp && l[x].cp != ' ') gfx_glyph(c, PAD + x * FONT_W, y, l[x].cp, l[x].fg);
     if (r == cy && !scroll && cursor_shown && cursor_on && cx < cols) {
@@ -215,11 +298,11 @@ static void set_size(int w, int h) {
 static void serve_readers(void) {
     while (nreaders > 0 && khead != ktail) {
         struct key k = keys[ktail];
-        ktail = (ktail + 1) % 128;
         struct ipc_msg r;
         msg_init(&r, CON_READ_KEY);
         r.arg[0] = k.key; r.arg[1] = k.mods;
-        ipc_reply(&readers[0], &r);
+        /* Okuyan program durdurulduysa cevap gitmez: tus siradaki okuyucuya kalsin. */
+        if (ipc_reply(&readers[0], &r) == 0) ktail = (ktail + 1) % KEYQ;
         for (int i = 1; i < nreaders; i++) readers[i - 1] = readers[i];
         nreaders--;
     }
@@ -240,6 +323,11 @@ static void handle_request(struct ipc_msg *m) {
     case CON_SIZE:
         r.arg[0] = cols; r.arg[1] = rows;
         break;
+    case CON_INTR:
+        if (intr_port >= 0) handle_close(intr_port);
+        intr_port = m->cap;                  /* yoksa -1: birakildi */
+        m->cap = -1;
+        break;
     default:
         r.arg[0] = -E_NOSYS;
     }
@@ -255,20 +343,57 @@ static void scroll_by(int n) {
     if (s != scroll) { scroll = s; all_dirty = true; }
 }
 
+/* Ctrl+C: calisan programi durdur. Kabuk program calistirirken bir port verir
+ * (CON_INTR); ona haber veririz, programi o durdurur. Tek program kipinde
+ * programi biz baslattik: dogrudan durdururuz. */
+static bool ctrl_c(struct gui_event *ev) {
+    if (!(ev->mods & MOD_CTRL) || (ev->mods & (MOD_ALT | MOD_SHIFT)) || (ev->key != 'c' && ev->key != 'C'))
+        return false;
+    scroll_by(-scroll);
+    if (intr_port >= 0) {
+        struct ipc_msg m;
+        msg_init(&m, CON_INTR_EVENT);
+        if (port_send_nb(intr_port, &m) == 0) return true;
+        handle_close(intr_port);
+        intr_port = -1;
+    }
+    if (single && !finished && child != getpid()) { kill(child); return true; }
+    return false;                            /* kabuk satir okuyor: satiri iptal etsin */
+}
+
 static void handle_event(struct gui_event *ev) {
     switch (ev->type) {
     case GUI_EV_CLOSE:
+        if (child != getpid()) kill(child);      /* kabuk ve calistirdigi her sey kapansin */
         exit(0);
     case GUI_EV_KEY:
         if (!ev->pressed) break;
         if (finished) exit(0);
         if ((ev->mods & MOD_SHIFT) && ev->key == KEY_PAGE_UP)   { scroll_by(rows / 2); break; }
         if ((ev->mods & MOD_SHIFT) && ev->key == KEY_PAGE_DOWN) { scroll_by(-rows / 2); break; }
-        if ((khead + 1) % 128 != ktail) { keys[khead] = (struct key){ ev->key, ev->mods }; khead = (khead + 1) % 128; }
+        if ((ev->mods & MOD_CTRL) && (ev->mods & MOD_SHIFT) && (ev->key == 'C' || ev->key == 'c')) { copy_selection(); break; }
+        if ((ev->mods & MOD_CTRL) && (ev->mods & MOD_SHIFT) && (ev->key == 'V' || ev->key == 'v')) { paste(); break; }
+        if (ctrl_c(ev)) break;
+        push_key(ev->key, ev->mods);
         serve_readers();
         break;
     case GUI_EV_MOUSE:
         if (ev->kind == GUI_MOUSE_WHEEL) scroll_by(-ev->wheel * 3);
+        else if (ev->kind == GUI_MOUSE_DOWN && (ev->buttons & MOUSE_RIGHT)) paste();
+        else if (ev->kind == GUI_MOUSE_DOWN && (ev->buttons & MOUSE_LEFT)) {
+            sel_a = sel_b = pos_at(ev->x, ev->y);
+            selecting = true;
+            if (has_sel) { has_sel = false; all_dirty = true; }
+        } else if (ev->kind == GUI_MOUSE_MOVE && selecting && (ev->buttons & MOUSE_LEFT)) {
+            if (ev->y < 0) scroll_by(1);
+            if (ev->y >= win->h) scroll_by(-1);
+            sel_b = pos_at(ev->x, ev->y);
+            has_sel = pos_less(sel_a, sel_b) || pos_less(sel_b, sel_a);
+            all_dirty = true;
+        } else if (ev->kind == GUI_MOUSE_UP && selecting) {
+            selecting = false;
+            copy_selection();                    /* secilen hemen panoya: sag tikla yapistirilir */
+        }
         break;
     case GUI_EV_FOCUS:
         focused = ev->focus;

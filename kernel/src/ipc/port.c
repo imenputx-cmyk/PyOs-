@@ -237,6 +237,7 @@ int ipc_send(struct handle_table *ht, int h, struct ipc_msg *msg, int flags, uin
     spin_lock(&p->lock);
     while (!p->dead && p->count >= PORT_QUEUE_MAX) {      /* kuyruk dolu: yer acilmasini bekle */
         if (flags & IPC_NONBLOCK) { err = -E_AGAIN; break; }
+        if (thread_killed()) { err = -E_INTR; break; }
         waitq_sleep(&p->senders, &p->lock);
     }
     if (!err && p->dead) err = -E_PIPE;
@@ -300,6 +301,7 @@ int ipc_recv(struct handle_table *ht, int h, struct ipc_msg *out, int flags) {
             err = -E_PIPE; break;                        /* hic mesaj gelmeyecek */
         }
         if (flags & IPC_NONBLOCK) { err = -E_AGAIN; break; }
+        if (thread_killed()) { err = -E_INTR; break; }
         waitq_sleep(&p->receivers, &p->lock);
     }
     spin_unlock(&p->lock);

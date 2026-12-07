@@ -2,7 +2,11 @@
  *
  * Kullanim: editor [dosya]
  * Klavye: oklar, Home/End, PgUp/PgDn, Ctrl+Home/End, Enter, Geri, Delete, Tab.
- *         Ctrl+S kaydet, Ctrl+Q kapat. Fare: tiklanan yere imleci koyar, tekerlek kaydirir.
+ *         Shift + yon tuslari secer, Ctrl+A hepsini secer.
+ *         Ctrl+C kopyala, Ctrl+X kes, Ctrl+V yapistir (pano tum uygulamalarla ortak).
+ *         Ctrl+S kaydet, Ctrl+Q kapat.
+ * Fare:   tiklanan yere imleci koyar, surukleyerek secer, cift tik kelimeyi secer,
+ *         tekerlek kaydirir.
  *
  * Metin satir satir tutulur: her satir UTF-8 baytlardan olusan bir dizidir.
  * Imlecin yeri "satir + bayt konumu"dur; ekranda kacinci sutun oldugu,
@@ -31,6 +35,11 @@ static int  mode;
 static char input[FS_PATH_MAX];
 static int  input_len;
 static bool quit_after_save;
+
+/* Secim: "capa" (sel_line, sel_byte) ile imlec arasi. */
+static bool sel;
+static int  sel_line, sel_byte;
+static bool dragging;
 
 /* ---- Satirlar ---- */
 
@@ -226,6 +235,113 @@ static void delete_forward(void) {
     mark_modified();
 }
 
+/* ---- Secim ve pano ---- */
+
+static bool has_selection(void) { return sel && (sel_line != cur_line || sel_byte != cur_byte); }
+
+static void start_selection(void) { if (!sel) { sel = true; sel_line = cur_line; sel_byte = cur_byte; } }
+
+/* Secimin basi (l1, b1) ve sonu (l2, b2), metindeki sirayla */
+static void sel_bounds(int *l1, int *b1, int *l2, int *b2) {
+    bool anchor_first = sel_line < cur_line || (sel_line == cur_line && sel_byte < cur_byte);
+    if (anchor_first) { *l1 = sel_line; *b1 = sel_byte; *l2 = cur_line; *b2 = cur_byte; }
+    else              { *l1 = cur_line; *b1 = cur_byte; *l2 = sel_line; *b2 = sel_byte; }
+}
+
+static char *selection_text(size_t *out_len) {
+    int l1, b1, l2, b2;
+    sel_bounds(&l1, &b1, &l2, &b2);
+    size_t total = 0;
+    for (int i = l1; i <= l2; i++) total += (size_t)lines[i].len + 1;
+    char *buf = malloc(total + 1);
+    if (!buf) return NULL;
+    size_t k = 0;
+    for (int i = l1; i <= l2; i++) {
+        int from = i == l1 ? b1 : 0, to = i == l2 ? b2 : lines[i].len;
+        memcpy(buf + k, lines[i].s + from, (size_t)(to - from));
+        k += (size_t)(to - from);
+        if (i < l2) buf[k++] = '\n';
+    }
+    buf[k] = 0;
+    *out_len = k;
+    return buf;
+}
+
+static void delete_selection(void) {
+    if (!has_selection()) { sel = false; return; }
+    int l1, b1, l2, b2;
+    sel_bounds(&l1, &b1, &l2, &b2);
+    struct line *first = &lines[l1], *last = &lines[l2];
+    int tail = last->len - b2;
+    if (!reserve(first, b1 + tail)) return;
+    memmove(first->s + b1, (l1 == l2 ? first->s : last->s) + b2, (size_t)tail);
+    first->len = b1 + tail;
+    for (int i = l2; i > l1; i--) delete_line(i);
+    cur_line = l1; cur_byte = b1;
+    sel = false;
+    mark_modified();
+}
+
+/* Yapistirma: metni imlecin yerine ekle (satir sonlari yeni satir acar, girinti eklenmez). */
+static void insert_string(const char *s, size_t n) {
+    size_t start = 0;
+    for (size_t i = 0; i <= n; i++) {
+        if (i < n && s[i] != '\n') continue;
+        size_t len = i - start;
+        if (len && s[start + len - 1] == '\r') len--;
+        /* sekmeleri bosluga cevir */
+        for (size_t j = 0; j < len; j++) {
+            if (s[start + j] == '\t') { int col = col_of(&lines[cur_line], cur_byte); insert_text("    ", 4 - col % 4); }
+            else {
+                size_t run = j;
+                while (run < len && s[start + run] != '\t') run++;
+                insert_text(s + start + j, (int)(run - j));
+                j = run - 1;
+            }
+        }
+        if (i < n) {                                 /* satiri bol */
+            struct line *l = &lines[cur_line];
+            insert_line(cur_line + 1, l->s + cur_byte, l->len - cur_byte);
+            lines[cur_line].len = cur_byte;
+            cur_line++; cur_byte = 0;
+        }
+        start = i + 1;
+    }
+    mark_modified();
+}
+
+static void copy_selection(bool cut) {
+    if (!has_selection()) { set_message("Önce metin seçin (Shift + oklar ya da fareyle sürükleyin)"); return; }
+    size_t n;
+    char *t = selection_text(&n);
+    if (!t) return;
+    if (gui_clip_set(t, n) == 0) {
+        char m[64]; snprintf(m, sizeof m, "%s: %zu bayt", cut ? "Kesildi" : "Kopyalandı", n); set_message(m);
+        if (cut) delete_selection();
+    } else set_message("Panoya yazılamadı");
+    free(t);
+}
+
+static void paste(void) {
+    size_t n;
+    char *t = gui_clip_get(&n);
+    if (!t) { set_message("Pano boş"); return; }
+    delete_selection();
+    insert_string(t, n);
+    free(t);
+}
+
+static bool is_word(char ch) { return ch == '_' || (unsigned char)ch >= 0x80 || (ch >= '0' && ch <= '9') || ((ch | 32) >= 'a' && (ch | 32) <= 'z'); }
+
+static void select_word(void) {
+    struct line *l = &lines[cur_line];
+    int a = cur_byte, b = cur_byte;
+    while (a > 0 && is_word(l->s[a - 1])) a--;
+    while (b < l->len && is_word(l->s[b])) b++;
+    if (a == b) return;
+    sel = true; sel_line = cur_line; sel_byte = a; cur_byte = b;
+}
+
 /* ---- Gorunum ---- */
 
 static int text_rows(void) { return (win->h - BAR_H - STATUS_H - 8) / FONT_H; }
@@ -266,6 +382,17 @@ static void render(void) {
         gfx_text(c, 0, y, num, ln == cur_line ? TH_TEXT : RGB(0x4f, 0x55, 0x62));
         if (ln == cur_line) gfx_fill(c, GUTTER + 4, y, w - GUTTER - 4, FONT_H, RGB(0x21, 0x25, 0x2d));
         struct line *l = &lines[ln];
+        if (has_selection()) {                       /* secili kismi boya */
+            int l1, b1, l2, b2;
+            sel_bounds(&l1, &b1, &l2, &b2);
+            if (ln >= l1 && ln <= l2) {
+                int c1 = ln == l1 ? col_of(l, b1) : 0, c2 = ln == l2 ? col_of(l, b2) : col_of(l, l->len) + 1;
+                c1 -= left; c2 -= left;
+                if (c1 < 0) c1 = 0;
+                if (c2 > cols) c2 = cols;
+                if (c2 > c1) gfx_fill(c, LEFT + c1 * FONT_W, y, (c2 - c1) * FONT_W, FONT_H, TH_SELECT);
+            }
+        }
         int start = byte_of(l, left), end = byte_of(l, left + cols);
         gfx_text_n(c, LEFT, y, l->s + start, (size_t)(end - start), TH_TEXT);
     }
@@ -289,7 +416,7 @@ static void render(void) {
         snprintf(info, sizeof info, "Satır %d, Sütun %d", cur_line + 1, col_of(&lines[cur_line], cur_byte) + 1);
         int iw = gfx_text_width(info);
         gfx_text(c, w - iw - 12, sy + 5, info, TH_MUTED);
-        const char *left_text = uptime_ms() < message_until ? message : "Ctrl+S kaydet · Ctrl+Q kapat";
+        const char *left_text = uptime_ms() < message_until ? message : "Ctrl+S kaydet · Ctrl+C/X/V kopyala, kes, yapıştır · Ctrl+Q kapat";
         gfx_text_fit(c, 10, sy + 5, left_text, w - iw - 40, uptime_ms() < message_until ? TH_GREEN : TH_MUTED);
     }
     gui_flush(win);
@@ -354,7 +481,30 @@ static void key(struct gui_event *ev) {
     if (mode != MODE_EDIT) { prompt_key(ev->key); return; }
     if (gui_ctrl(ev, 's')) { start_save(false); return; }
     if (gui_ctrl(ev, 'q')) { request_quit(); return; }
-    bool ctrl = ev->mods & MOD_CTRL;
+    if (gui_ctrl(ev, 'c')) { copy_selection(false); return; }
+    if (gui_ctrl(ev, 'x')) { copy_selection(true); keep_cursor_visible(); return; }
+    if (gui_ctrl(ev, 'v')) { paste(); want_col = -1; keep_cursor_visible(); return; }
+    if (gui_ctrl(ev, 'a')) {
+        sel = true; sel_line = 0; sel_byte = 0;
+        cur_line = nlines - 1; cur_byte = lines[cur_line].len;
+        keep_cursor_visible();
+        return;
+    }
+    bool ctrl = ev->mods & MOD_CTRL, shift = ev->mods & MOD_SHIFT;
+    bool movement = ev->key == KEY_LEFT || ev->key == KEY_RIGHT || ev->key == KEY_UP || ev->key == KEY_DOWN ||
+                    ev->key == KEY_PAGE_UP || ev->key == KEY_PAGE_DOWN || ev->key == KEY_HOME || ev->key == KEY_END;
+    if (movement) {
+        if (shift) start_selection();
+        else sel = false;
+    } else if (has_selection() && (ev->key == KEY_BACKSPACE || ev->key == KEY_DELETE)) {
+        delete_selection();                          /* secili metni sil, baska bir sey yapma */
+        want_col = -1;
+        keep_cursor_visible();
+        return;
+    } else if (ev->key == KEY_ENTER || ev->key == KEY_TAB ||
+               (ev->key >= 0x20 && ev->key < KEY_SPECIAL && !ctrl)) {
+        delete_selection();                          /* yazilan, secimin yerine gecer */
+    }
     struct line *l = &lines[cur_line];
     bool vertical = false;
     switch (ev->key) {
@@ -399,9 +549,22 @@ static void mouse(struct gui_event *ev) {
         if (top < 0) top = 0;
         return;
     }
+    int y0 = BAR_H + 4;
+    if (ev->kind == GUI_MOUSE_UP) { dragging = false; return; }
+    if (ev->kind == GUI_MOUSE_MOVE && dragging && (ev->buttons & MOUSE_LEFT)) {
+        /* surukleme: imleci tasi (capa yerinde kalir); kenarlarda kaydir */
+        int r = ev->y < y0 ? -1 : (ev->y - y0) / FONT_H;
+        if (r < 0 && top > 0) top--;
+        if (r >= text_rows() && top + text_rows() < nlines) top++;
+        int ln = top + (r < 0 ? 0 : r);
+        if (ln >= nlines) ln = nlines - 1;
+        int col = left + (ev->x - LEFT + FONT_W / 2) / FONT_W;
+        cur_line = ln;
+        cur_byte = byte_of(&lines[ln], col < 0 ? 0 : col);
+        return;
+    }
     if (ev->kind != GUI_MOUSE_DOWN || !(ev->buttons & MOUSE_LEFT)) return;
     if (h) { start_save(false); return; }
-    int y0 = BAR_H + 4;
     if (mode != MODE_EDIT || ev->y < y0 || ev->y >= win->h - STATUS_H) return;
     int ln = top + (ev->y - y0) / FONT_H;
     if (ln >= nlines) ln = nlines - 1;
@@ -410,6 +573,9 @@ static void mouse(struct gui_event *ev) {
     cur_line = ln;
     cur_byte = byte_of(&lines[ln], col);
     want_col = -1;
+    sel = true; sel_line = cur_line; sel_byte = cur_byte;   /* surukleme buradan baslar */
+    dragging = true;
+    if (ev->clicks >= 2) { select_word(); dragging = false; }
 }
 
 int main(int argc, char **argv) {
@@ -432,7 +598,7 @@ int main(int argc, char **argv) {
         case GUI_EV_MOUSE: {
             bool before = save_hover;
             mouse(&ev);
-            redraw = ev.kind != GUI_MOUSE_MOVE || before != save_hover;
+            redraw = ev.kind != GUI_MOUSE_MOVE || before != save_hover || dragging;
             break;
         }
         case GUI_EV_RESIZE: gui_resize(win, ev.w, ev.h); keep_cursor_visible(); break;

@@ -265,6 +265,18 @@ static void cmd_processes(int argc, char **argv) {
     for (size_t i = n; i-- > 0; ) kprintf("  %-6lu %-8d %s\n", info[i].pid, info[i].handles, info[i].name);
 }
 
+static void cmd_kill(int argc, char **argv) {
+    if (argc < 2) { kprintf("Kullanım: durdur <süreç numarası>\n"); return; }
+    uint64_t pid = 0;
+    for (const char *c = argv[1]; *c; c++) {
+        if (*c < '0' || *c > '9') { kprintf("Geçersiz numara: %s\n", argv[1]); return; }
+        pid = pid * 10 + (uint64_t)(*c - '0');
+    }
+    int err = process_kill(NULL, pid);
+    if (err == -E_SRCH) kprintf("%lu numaralı süreç yok.\n", pid);
+    else kprintf("%lu numaralı süreç durduruldu.\n", pid);
+}
+
 static int kbd = -1;   /* klavye servisine gonderme tutamagi */
 
 static void cmd_crash_driver(int argc, char **argv) {
@@ -332,6 +344,7 @@ static const struct command commands[] = {
     { "görevler",        "Çalışan görevler",                            cmd_threads },
     { "programlar",      "Çalıştırılabilir kullanıcı programları",      cmd_programs },
     { "süreçler",        "Çalışan kullanıcı süreçleri",                 cmd_processes },
+    { "durdur",          "Bir süreci durdurur: durdur <numara>",       cmd_kill },
     { "pci",             "PCI aygıtları",                               cmd_pci },
     { "servisler",       "Sürücüler, servisler ve isim kayıtları",      cmd_services },
     { "çalıştır",        "Program çalıştırır: çalıştır <ad> [ad...]",   cmd_run },

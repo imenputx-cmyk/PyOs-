@@ -39,6 +39,16 @@ static void unmap_pages(struct process *p, struct mapping *m) {
 static uint64_t fb_owner;          /* ekrani tutan surec (0 = konsol) */
 
 static void destroy(struct process *p) {
+    /* Cikis kodunu surec listeden cikmadan ONCE kaydet: "calismiyor" goren
+     * process_wait kodu her zaman bulsun. */
+    uint64_t f = irq_save();
+    spin_lock(&exit_lock);
+    exit_ring[exit_ring_next % EXIT_RING].pid = p->pid;
+    exit_ring[exit_ring_next % EXIT_RING].code = p->exit_code;
+    exit_ring_next++;
+    spin_unlock(&exit_lock);
+    irq_restore(f);
+
     spin_lock_irqsave(&lock);
     for (struct process **pp = &processes; *pp; pp = &(*pp)->next)
         if (*pp == p) { *pp = p->next; break; }
@@ -56,14 +66,10 @@ static void destroy(struct process *p) {
     uint64_t pid = p->pid;
     if (__atomic_compare_exchange_n(&fb_owner, &pid, 0, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         screen_restore();                  /* ekrani tutan surec gitti: konsolu geri ciz */
-    int code = p->exit_code;
     kfree(p);
 
-    uint64_t f = irq_save();
+    f = irq_save();
     spin_lock(&exit_lock);
-    exit_ring[exit_ring_next % EXIT_RING].pid = pid;
-    exit_ring[exit_ring_next % EXIT_RING].code = code;
-    exit_ring_next++;
     exit_count++;
     waitq_wake_all(&exit_waiters);
     spin_unlock(&exit_lock);
@@ -73,7 +79,7 @@ static void destroy(struct process *p) {
 void process_wait_any_exit(uint64_t *seen) {
     uint64_t f = irq_save();
     spin_lock(&exit_lock);
-    while (exit_count == *seen) waitq_sleep(&exit_waiters, &exit_lock);
+    while (exit_count == *seen && !thread_killed()) waitq_sleep(&exit_waiters, &exit_lock);
     *seen = exit_count;
     spin_unlock(&exit_lock);
     irq_restore(f);
@@ -98,6 +104,7 @@ int process_wait(uint64_t pid) {
         spin_unlock(&exit_lock);
         irq_restore(f);
         if (!process_alive(pid)) break;
+        if (thread_killed()) return -E_INTR;
         process_wait_any_exit(&seen);
     }
     int code = 0;
@@ -141,12 +148,21 @@ int64_t process_map_mmio(struct process *p, uint64_t phys, uint64_t size) {
 int64_t process_map_fb(struct process *p) {
     if (!p->perms.fb) return -E_PERM;
     uint64_t none = 0;
+    if (__atomic_load_n(&fb_owner, __ATOMIC_ACQUIRE) == p->pid)  /* cozunurluk degisti: yeniden esle */
+        return process_map_mmio(p, fb_phys(), (uint64_t)fb_stride() * fb_height());
     if (!__atomic_compare_exchange_n(&fb_owner, &none, p->pid, false, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return -E_AGAIN;                   /* ekran zaten baskasinda */
     int64_t va = process_map_mmio(p, fb_phys(), (uint64_t)fb_stride() * fb_height());
     if (va < 0) { fb_owner = 0; return va; }
     console_set_suspended(true);
     return va;
+}
+
+int process_fb_mode(struct process *p, uint64_t w, uint64_t h) {
+    if (!p->perms.fb || __atomic_load_n(&fb_owner, __ATOMIC_ACQUIRE) != p->pid) return -E_PERM;
+    if (!w && !h) return fb_can_set_mode() ? 0 : -E_NOSYS;     /* sadece soru */
+    if (w > 0xFFFF || h > 0xFFFF) return -E_INVAL;
+    return fb_set_mode((uint32_t)w, (uint32_t)h);
 }
 
 int process_unmap(struct process *p, uint64_t va) {
@@ -238,13 +254,18 @@ struct process *process_spawn(const char *name, const void *elf, size_t size,
         ipc_close_all(&p->handles); vmm_destroy_user_space(p->pml4); kfree(p); return NULL;
     }
 
+    struct process *parent = process_current();
+    p->parent = parent ? parent->pid : 0;
     spin_lock_irqsave(&lock);
     p->pid = next_pid++;
     p->thread_count = 1;
     p->next = processes;
     processes = p;
+    /* Gorev olusturulurken listeyi kilitli tutuyoruz: process_kill p->thread'i
+     * hazir olmadan gormesin. (Gorev hemen baska cekirdekte calisabilir.) */
+    p->thread = thread_create_user(p, name, entry, rsp, regs_args);
     spin_unlock_irqrestore(&lock);
-    if (!thread_create_user(p, name, entry, rsp, regs_args)) {
+    if (!p->thread) {
         *error = "görev oluşturulamadı"; destroy(p); return NULL;
     }
     return p;
@@ -285,6 +306,44 @@ size_t process_count(void) {
 struct process *process_current(void) {
     struct thread *t = thread_current();
     return t ? t->proc : NULL;
+}
+
+static struct process *find_locked(uint64_t pid) {
+    for (struct process *p = processes; p; p = p->next) if (p->pid == pid) return p;
+    return NULL;
+}
+
+/* anc, p'nin atasi mi? (p'den yukari dogru en fazla 32 kusak) */
+static bool is_ancestor_locked(uint64_t anc, struct process *p) {
+    for (int depth = 0; p && p->parent && depth < 32; depth++) {
+        if (p->parent == anc) return true;
+        p = find_locked(p->parent);
+    }
+    return false;
+}
+
+static void kill_locked(struct process *t) {
+    if (t->killed) return;
+    t->exit_code = EXIT_KILLED;
+    __atomic_store_n(&t->killed, true, __ATOMIC_SEQ_CST);
+    if (t->thread) sched_interrupt(t->thread);
+}
+
+int process_kill(struct process *caller, uint64_t pid) {
+    int err = 0;
+    spin_lock_irqsave(&lock);
+    struct process *t = find_locked(pid);
+    if (!t) err = -E_SRCH;
+    else if (caller && caller != t && !is_ancestor_locked(caller->pid, t)) err = -E_PERM;
+    if (!err) {
+        /* Once alt surecler (kabugun baslattigi program gibi), sonra kendisi:
+         * terminal kapaninca icindeki her sey kapanir. */
+        for (struct process *p = processes; p; p = p->next)
+            if (p != t && is_ancestor_locked(t->pid, p)) kill_locked(p);
+        kill_locked(t);
+    }
+    spin_unlock_irqrestore(&lock);
+    return err;
 }
 
 struct regs *process_fault(struct regs *r) {
