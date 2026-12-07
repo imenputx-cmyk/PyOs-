@@ -152,9 +152,11 @@ run: $(ISO) $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK) $(QEMU_DEV)
 
 # Ag ile: bilgisayardaki localhost:8080, PyOs'taki 80. porta yonlenir (web-sunucu icin)
+# Realtek kartla denemek icin: make run-ag NIC=rtl8139
+NIC ?= e1000e
 run-ag: $(ISO) $(DISK)
 	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK) $(QEMU_DEV) \
-	    -nic user,model=e1000e,hostfwd=tcp:127.0.0.1:8080-:80
+	    -nic user,model=$(NIC),hostfwd=tcp:127.0.0.1:8080-:80
 
 clean:
 	rm -rf $(BUILD)
@@ -252,3 +254,13 @@ test: $(ISO) $(DISK)
 	    && dd if=$(BUILD)/test-nvme.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && echo "TEST 4 BASARILI ($(BUILD)/test-a7.png)" || (echo "TEST 4 BASARISIZ ($(BUILD)/test-a7.log)"; exit 1)
+	@# TEST 5: Realtek RTL8139 ag karti (yoklamali surucu)
+	cp $(DISK) $(BUILD)/test-disk.img
+	timeout 90 python3 tools/yanki_sunucu.py 80 & \
+	sleep 1; \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-rtl.png --disk $(BUILD)/test-disk.img --smp 4 --settle 3 \
+	    --wait "masaüstü hazır" --qemu=-nic --qemu=user,model=rtl8139 \
+	    --type "{git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test\n{bekle:8000}" > $(BUILD)/test-rtl.log; \
+	grep -q "rtl8139: Realtek RTL8139" $(BUILD)/test-rtl.log && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-rtl.log \
+	    && ! grep -q "çöktü" $(BUILD)/test-rtl.log \
+	    && echo "TEST 5 BASARILI ($(BUILD)/test-rtl.png)" || (echo "TEST 5 BASARISIZ ($(BUILD)/test-rtl.log)"; exit 1)

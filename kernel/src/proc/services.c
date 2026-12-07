@@ -22,6 +22,7 @@ struct service {
     bool               restart;        /* cokerse yeniden baslat */
     bool               needs_pci;      /* bir PCI aygitinin surucusu: once aygiti bul */
     uint8_t            pci_class, pci_sub, pci_progif;
+    uint16_t           pci_vendor;     /* 0: her uretici (ayni sinifta farkli kartlar icin) */
     uint64_t           pid;
     uint32_t           restarts;
     uint64_t           started_at;     /* ms */
@@ -45,9 +46,13 @@ static struct service services[] = {
       .needs_pci = true, .pci_class = PCI_CLASS_SERIAL, .pci_sub = PCI_SUB_USB, .pci_progif = PCI_PROGIF_XHCI,
       .storage = true, .optional = true },
     { .program = "dosya",   .description = "dosya sistemi (FAT32)", .restart = true },
-    { .program = "e1000",   .description = "ağ kartı sürücüsü", .opts = { .dma = true }, .restart = true,
+    /* Ag kartlari ayni PCI sinifindadir: ureticiye gore ayrilir. Ilk bulunan "ag-karti" olur. */
+    { .program = "e1000",   .description = "ağ kartı sürücüsü (Intel)", .opts = { .dma = true }, .restart = true,
       .needs_pci = true, .pci_class = PCI_CLASS_NETWORK, .pci_sub = PCI_SUB_ETHERNET, .pci_progif = 0,
-      .optional = true },
+      .pci_vendor = 0x8086, .optional = true },
+    { .program = "rtl8139", .description = "ağ kartı sürücüsü (Realtek)", .opts = { .dma = true }, .restart = true,
+      .needs_pci = true, .pci_class = PCI_CLASS_NETWORK, .pci_sub = PCI_SUB_ETHERNET, .pci_progif = 0,
+      .pci_vendor = 0x10EC, .optional = true },
     { .program = "ag",      .description = "ağ sunucusu (TCP/IP)", .restart = true, .optional = true },
     { .program = "ses",     .description = "ses sürücüsü (Intel HDA)", .opts = { .dma = true }, .restart = true,
       .needs_pci = true, .pci_class = PCI_CLASS_MULTIMEDIA, .pci_sub = PCI_SUB_HDA, .pci_progif = 0,
@@ -62,7 +67,8 @@ static struct service services[] = {
 static bool start(struct service *s) {
     if (s->needs_pci && !s->opts.pci) {
         size_t idx = 0;
-        s->opts.pci = pci_find_class(s->pci_class, s->pci_sub, s->pci_progif, &idx);
+        do s->opts.pci = pci_find_class(s->pci_class, s->pci_sub, s->pci_progif, &idx);
+        while (s->opts.pci && s->pci_vendor && s->opts.pci->info.vendor != s->pci_vendor);
         if (!s->opts.pci) {
             if (!s->optional) klog(LOG_WARN, "%s için aygıt bulunamadı", s->description);
             return false;
