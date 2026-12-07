@@ -15,6 +15,7 @@ struct service {
     const char        *args;           /* "ad\0arg1\0..." (NULL: arguman yok) */
     size_t             args_len;
     bool               optional;       /* gerekmiyorsa (orn. ikinci disk yok) sessizce biter */
+    bool               silent;         /* baslarken mesaj yazma (ek diskler kendi mesajini yazar) */
     bool               storage;        /* disk surucusu: oncekiler "hazir" deyince disk numarasi alir */
     const char        *description;
     struct spawn_opts  opts;
@@ -41,9 +42,13 @@ static struct service services[] = {
       .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_NVM, .pci_progif = PCI_PROGIF_NVME,
       .storage = true, .optional = true },
     { .program = "dosya",   .description = "dosya sistemi (FAT32)", .restart = true },
+    { .program = "e1000",   .description = "ağ kartı sürücüsü", .opts = { .dma = true }, .restart = true,
+      .needs_pci = true, .pci_class = PCI_CLASS_NETWORK, .pci_sub = PCI_SUB_ETHERNET, .pci_progif = 0,
+      .optional = true },
+    { .program = "ag",      .description = "ağ sunucusu (TCP/IP)", .restart = true, .optional = true },
     /* Ek diskler: her biri icin ayri dosya sunucusu (/disk1, /disk2, /disk3). Disk yoksa biter. */
 #define EXTRA_DISK(n) { .program = "dosya", .name = "dosya" #n, .description = "disk" #n " dosya sistemi", \
-      .args = "dosya" #n "\0disk" #n, .args_len = sizeof("dosya" #n "\0disk" #n), .restart = true, .optional = true }
+      .args = "dosya" #n "\0disk" #n, .args_len = sizeof("dosya" #n "\0disk" #n), .restart = true, .optional = true, .silent = true }
     EXTRA_DISK(1), EXTRA_DISK(2), EXTRA_DISK(3),
 };
 #define SERVICE_COUNT (sizeof services / sizeof services[0])
@@ -119,7 +124,7 @@ static void supervisor(void *arg) {
 
 void services_start(void) {
     for (size_t i = 0; i < SERVICE_COUNT; i++) {
-        if (start(&services[i]) && (!services[i].optional || services[i].needs_pci))   /* ek diskler kendi mesajini yazar */
+        if (start(&services[i]) && !services[i].silent)
             klog(LOG_OK, "%s başladı: %s (süreç %lu)", services[i].description, services[i].program, services[i].pid);
     }
     thread_create_kernel("gözetmen", supervisor, NULL);

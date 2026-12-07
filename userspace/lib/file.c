@@ -572,6 +572,7 @@ const char *strerror(int e) {
     case E_TIMEDOUT:     return "süre doldu";
     case E_CONNREFUSED:  return "bağlantı reddedildi";
     case E_HOSTUNREACH:  return "bilgisayara ulaşılamıyor";
+    case E_NOHOST:       return "bu ad bulunamadı (DNS)";
     case E_NOENT:        return "böyle bir dosya ya da klasör yok";
     case E_IO:           return "disk hatası";
     case E_NOEXEC:       return "çalıştırılabilir bir program değil";

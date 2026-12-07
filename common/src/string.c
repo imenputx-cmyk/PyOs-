@@ -75,3 +75,10 @@ char *strncat_safe(char *dest, const char *src, size_t size) {
     if (n < size) strncpy_safe(dest + n, src, size - n);
     return dest;
 }
+
+char *strstr(const char *h, const char *n) {
+    size_t nl = strlen(n);
+    if (!nl) return (char *)h;
+    for (; *h; h++) if (*h == *n && strncmp(h, n, nl) == 0) return (char *)h;
+    return NULL;
+}

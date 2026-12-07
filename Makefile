@@ -87,6 +87,22 @@ $(BUILD)/bin/%: $(BUILD)/user/programs/%.o $(USER_LIB_OBJS) userspace/user.ld
 	@mkdir -p $(dir $@)
 	$(LD) $(USER_LDFLAGS) $< $(USER_LIB_OBJS) -o $@
 
+# Ag sunucusu "ag": TCP/IP icin lwIP kutuphanesi (third_party/lwip, BSD lisansli)
+LWIP_SRCS   := $(wildcard third_party/lwip/src/core/*.c third_party/lwip/src/core/ipv4/*.c) \
+               third_party/lwip/src/netif/ethernet.c
+LWIP_OBJS   := $(patsubst third_party/lwip/src/%.c,$(BUILD)/lwip/%.o,$(LWIP_SRCS))
+LWIP_INC    := -Iuserspace/lwip -Ithird_party/lwip/src/include
+
+$(BUILD)/lwip/%.o: third_party/lwip/src/%.c userspace/lwip/lwipopts.h userspace/lwip/arch/cc.h
+	@mkdir -p $(dir $@)
+	$(CC) $(USER_CFLAGS) $(LWIP_INC) -Wno-unused-parameter -Wno-sign-compare -Wno-address -c $< -o $@
+
+$(BUILD)/user/programs/ag.o: USER_CFLAGS += $(LWIP_INC)
+
+$(BUILD)/bin/ag: $(BUILD)/user/programs/ag.o $(LWIP_OBJS) $(USER_LIB_OBJS) userspace/user.ld
+	@mkdir -p $(dir $@)
+	$(LD) $(USER_LDFLAGS) $< $(LWIP_OBJS) $(USER_LIB_OBJS) -o $@
+
 -include $(wildcard $(BUILD)/user/*/*.d)
 
 # Limine bootloader'i ilk derlemede otomatik indirilir

@@ -7,12 +7,14 @@
 #include <stdbool.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdlib.h>
 #include <format.h>
 #include <pyos/syscalls.h>
 #include <pyos/ipc.h>
 #include <pyos/names.h>
 #include <pyos/pci.h>
 #include <pyos/fs.h>
+#include <pyos/net.h>
 #include <utf8.h>
 
 static inline long syscall3(long n, long a1, long a2, long a3) {
@@ -154,3 +156,23 @@ void  free(void *p);
 void *calloc(size_t n, size_t size);
 void *realloc(void *p, size_t size);
 char *strdup(const char *s);
+
+/* ================= Ag (lib/net.c) =================
+ * IPv4 adresleri tek sayidir: NET_IP(10, 0, 2, 2). Hata olunca -E_... doner. */
+int   net_info(struct net_info *out);
+int   net_resolve(const char *host, uint32_t *ip);          /* "10.0.2.2" ya da "ornek.com" */
+long  net_ping(uint32_t ip, int seq, int timeout_ms);       /* gidis-donus ms ya da -hata */
+int   net_set_dns(int index, uint32_t ip);                  /* DNS sunucusunu elle ayarla */
+int   net_socket(int type);                                 /* NET_TCP / NET_UDP -> soket */
+int   net_connect(int s, uint32_t ip, int port);
+int   net_bind(int s, uint32_t ip, int port);
+int   net_listen(int s);
+int   net_accept(int s, uint32_t *ip, int *port);           /* yeni soket */
+long  net_send(int s, const void *buf, size_t n);           /* TCP: hepsini gonderir */
+long  net_recv(int s, void *buf, size_t n, int timeout_ms); /* 0: baglanti kapandi; zaman asimi 0 = sonsuz */
+long  net_sendto(int s, const void *buf, size_t n, uint32_t ip, int port);
+long  net_recvfrom(int s, void *buf, size_t n, uint32_t *ip, int *port, int timeout_ms);
+int   net_close(int s);
+int   net_sockname(int s, uint32_t *ip, int *port);
+char *net_ip_str(uint32_t ip, char *out);                   /* out en az 16 bayt */
+int   net_parse_ip(const char *s, uint32_t *ip);

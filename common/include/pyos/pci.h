@@ -19,4 +19,6 @@ struct pci_info {
 #define PCI_SUB_SATA        0x06
 #define PCI_PROGIF_AHCI     0x01
 #define PCI_SUB_NVM         0x08
+#define PCI_CLASS_NETWORK   0x02
+#define PCI_SUB_ETHERNET    0x00
 #define PCI_PROGIF_NVME     0x02

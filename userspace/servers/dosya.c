@@ -121,15 +121,24 @@ static int disk_write(uint64_t lba, uint32_t count, const void *src) {
 }
 
 /* ================= Sektor onbellegi (FAT ve klasorler icin) =================
- * Dogrudan eslemeli: sektor N her zaman N % CACHE_N yuvasina gider. Yazmalar
- * hemen diske de gider ("write-through"): elektrik gitse de tutarli kalir. */
+ * Dogrudan eslemeli: sektor N her zaman N % CACHE_N yuvasina gider. Degisen
+ * sektorler "kirli" isaretlenir ve istek bitince (cevaptan once) diske yazilir:
+ * bir dosyaya 64 kume eklemek ayni FAT sektorunu 64 kez degil, bir kez yazar.
+ * Program cevabi aldiginda veri diskte olur. */
 
 #define CACHE_N 512
-static struct { uint64_t lba; bool valid; uint8_t data[SECTOR]; } cache[CACHE_N];
+static struct { uint64_t lba; bool valid, dirty; uint8_t data[SECTOR]; } cache[CACHE_N];
+static int dirty_count;
+
+static int disk_write(uint64_t lba, uint32_t count, const void *src);
 
 static uint8_t *cache_get(uint64_t lba) {
     unsigned slot = (unsigned)(lba % CACHE_N);
     if (!cache[slot].valid || cache[slot].lba != lba) {
+        if (cache[slot].valid && cache[slot].dirty) {         /* yer acmadan once diske yaz */
+            if (disk_write(cache[slot].lba, 1, cache[slot].data) < 0) return NULL;
+            cache[slot].dirty = false; dirty_count--;
+        }
         if (disk_read(lba, 1, cache[slot].data) < 0) { cache[slot].valid = false; return NULL; }
         cache[slot].lba = lba;
         cache[slot].valid = true;
@@ -137,18 +146,36 @@ static uint8_t *cache_get(uint64_t lba) {
     return cache[slot].data;
 }
 
-static int cache_flush(uint64_t lba) {         /* cache_get ile alinip degistirilmis sektoru yaz */
+static int cache_flush(uint64_t lba) {         /* cache_get ile alinip degistirilmis sektor: kirli */
     unsigned slot = (unsigned)(lba % CACHE_N);
-    return disk_write(lba, 1, cache[slot].data);
+    if (!cache[slot].valid || cache[slot].lba != lba) return -E_IO;
+    if (!cache[slot].dirty) { cache[slot].dirty = true; dirty_count++; }
+    return 0;
+}
+
+static int cache_sync(void) {                  /* kirli sektorleri diske yaz */
+    int err = 0;
+    for (unsigned i = 0; i < CACHE_N && dirty_count > 0; i++) {
+        if (!cache[i].valid || !cache[i].dirty) continue;
+        if (disk_write(cache[i].lba, 1, cache[i].data) < 0) err = -E_IO;
+        cache[i].dirty = false; dirty_count--;
+    }
+    return err;
 }
 
 static void cache_forget(uint64_t lba, uint32_t count) {   /* veri dogrudan yazildi: eskisini unut */
     for (uint32_t i = 0; i < count && i < CACHE_N; i++) {
         unsigned slot = (unsigned)((lba + i) % CACHE_N);
-        if (cache[slot].lba == lba + i) cache[slot].valid = false;
+        if (cache[slot].lba == lba + i) {
+            if (cache[slot].valid && cache[slot].dirty) dirty_count--;
+            cache[slot].valid = cache[slot].dirty = false;
+        }
     }
     if (count > CACHE_N) for (unsigned s = 0; s < CACHE_N; s++)
-        if (cache[s].lba >= lba && cache[s].lba < lba + count) cache[s].valid = false;
+        if (cache[s].lba >= lba && cache[s].lba < lba + count) {
+            if (cache[s].valid && cache[s].dirty) dirty_count--;
+            cache[s].valid = cache[s].dirty = false;
+        }
 }
 
 /* ================= FAT32 yapisi ================= */
@@ -730,6 +757,16 @@ static long file_write(struct ofile *f, uint64_t off, uint64_t len, const uint8_
         uint32_t within = (uint32_t)(pos % cluster_bytes);
         uint32_t n = cluster_bytes - within;
         if (n > len - done) n = (uint32_t)(len - done);
+        /* Sonraki kumeler diskte hemen arkadaysa hepsini tek seferde yaz */
+        uint32_t index = (uint32_t)(pos / cluster_bytes), last = c;
+        while (done + n < len && within + n + cluster_bytes <= sizeof iobuf) {
+            uint32_t next = cluster_at(f, ++index, true);
+            if (next != last + 1) break;                     /* bitisik degil: sonraki turda */
+            last = next;
+            uint32_t more = cluster_bytes;
+            if (more > len - done - n) more = (uint32_t)(len - done - n);
+            n += more;
+        }
         uint32_t first_sec = within / SECTOR;
         uint32_t nsec = (within % SECTOR + n + SECTOR - 1) / SECTOR;
         uint64_t lba = cluster_lba(c) + first_sec;
@@ -1147,6 +1184,7 @@ int main(int argc, char **argv) {
             }
         }
         if (free_count != free_before) write_fsinfo();       /* bos alan bilgisini guncel tut */
+        if (cache_sync() < 0 && r >= 0) r = -E_IO;          /* cevaptan once her sey diskte */
         if (m.cap >= 0) handle_close(m.cap);
         m.cap = IPC_NO_HANDLE;
         m.reply = IPC_NO_HANDLE;

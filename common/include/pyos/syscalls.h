@@ -97,4 +97,5 @@ struct spawn_req {
 #define E_TIMEDOUT   110   /* sure doldu */
 #define E_CONNREFUSED 111  /* baglanti reddedildi */
 #define E_HOSTUNREACH 113  /* bilgisayara ulasilamiyor */
+#define E_NOHOST     200   /* bu ad bulunamadi (DNS) - PyOs'a ozel */
 #define E_NOTEMPTY 39      /* klasor bos degil */
