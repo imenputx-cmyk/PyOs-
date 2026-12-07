@@ -26,7 +26,8 @@ x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdek
     Sunucunun sertifikası güvenilen bir köke bağlanmalı, süresi geçerli olmalı ve adrese ait olmalı;
     değilse indir bağlantıyı keser ve nedenini söyler. Güvenilen kökler `/sistem/sertifikalar.pem`
     dosyasındadır (derleyen bilgisayarın kök sertifikaları diske kopyalanır), `indir -ca kök.pem`
-    başka bir dosya verir. Şifreleme anahtarları için çekirdekte bir **rastgelelik havuzu** var:
+    başka bir dosya verir. IP adresiyle de bağlanılır (`https://10.0.2.2/`): o zaman IP adresi
+    sertifikada yazmalıdır (BearSSL bunu denetlemediği için indir kendisi denetler). Şifreleme anahtarları için çekirdekte bir **rastgelelik havuzu** var:
     her kesmenin geliş anı ve varsa işlemcinin donanım üreteci (RDRAND/RDSEED) karıştırılır.
   - **`/sistem/hosts`:** Bir ada elle IP vermek için (Unix'teki `/etc/hosts` gibi):
     `echo 10.0.2.2 deneme.pyos > /sistem/hosts`.
@@ -328,13 +329,11 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
   kartlarda açılış çözünürlüğü kullanılır (Ekran uygulaması bunu söyler).
 - SATA ve NVMe diskler açılışta bulunur (sonradan takılamaz). Disk başına sadece ilk FAT32 bölümü kullanılır.
   En fazla 3 ek disk klasörü (`/disk1`…`/disk3`) vardır.
-- USB: USB ses/ağ/yazıcı aygıtları desteklenmez. USB belleklerde 512 baytlık sektör gerekir (4 KiB sektörlü
-  bazı büyük diskler okunmaz). USB 2 hub arkasındaki yavaş aygıtların ayarı QEMU'da denenemedi (QEMU'nun
+- USB: USB ses/ağ/yazıcı aygıtları desteklenmez. USB 2 hub arkasındaki yavaş aygıtların ayarı QEMU'da denenemedi (QEMU'nun
   USB 2 hub'ı yok).
 - Ağ: Intel e1000 ailesi ve Realtek RTL8139. Yaygın Realtek gigabit kartları (RTL8111/8168, `r8169`)
   ve kablosuz kartlar yok; aynı anda tek ağ kartı kullanılır. IPv6 yok.
-- HTTPS: sadece `indir` kullanır (`web-sunucu` şifresiz). IP adresiyle (`https://1.2.3.4/`) bağlanılamaz:
-  sertifika bir ada verilir. Sertifika iptal listeleri denetlenmez. Saat (RTC) yanlışsa sertifikalar
+- HTTPS: sadece `indir` kullanır (`web-sunucu` şifresiz). Sertifika iptal listeleri denetlenmez. Saat (RTC) yanlışsa sertifikalar
   "süresi dolmuş" görünür.
 - Ses: sadece çıkış (mikrofon yok); aynı anda en fazla 4 program. Yeniden örnekleme basit (doğrusal
   aradeğerleme); 48 kHz'den yüksek hızlar biraz kalite kaybeder. 4 yüksek ses birlikte kırpılabilir.

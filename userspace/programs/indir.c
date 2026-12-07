@@ -197,6 +197,109 @@ static const char *tls_error(int err) {
     return "TLS hatası";
 }
 
+/* ================= IP adresiyle baglanirken sertifika denetimi =================
+ * BearSSL sertifikadaki adi (DNS) denetler ama IP adresini denetlemez. IP ile
+ * baglanirken BearSSL'in denetleyicisini sariyoruz: zincir ayni sekilde denetlenir
+ * (ad denetimi kapali), ayrica sunucunun kendi sertifikasi kopyalanir ve "Konu Diger
+ * Adi" (subjectAltName) uzantisinda bu IP adresinin yazip yazmadigina bakilir. */
+struct der { const uint8_t *p; size_t n; };
+
+/* Siradaki ogeyi (etiket, uzunluk, icerik) oku */
+static bool der_next(struct der *d, uint8_t *tag, struct der *content) {
+    if (d->n < 2) return false;
+    *tag = d->p[0];
+    size_t len = d->p[1], hl = 2;
+    if (len & 0x80) {
+        size_t k = len & 0x7F;
+        if (k == 0 || k > 3 || d->n < 2 + k) return false;
+        len = 0;
+        for (size_t i = 0; i < k; i++) len = len << 8 | d->p[2 + i];
+        hl += k;
+    }
+    if (d->n - hl < len) return false;
+    content->p = d->p + hl; content->n = len;
+    d->p += hl + len; d->n -= hl + len;
+    return true;
+}
+
+static bool cert_has_ip(const uint8_t *cert, size_t len, uint32_t ip) {
+    static const uint8_t san_oid[] = { 0x55, 0x1D, 0x11 };   /* 2.5.29.17 */
+    uint8_t want[4] = { (uint8_t)(ip >> 24), (uint8_t)(ip >> 16), (uint8_t)(ip >> 8), (uint8_t)ip };
+    struct der d = { cert, len }, c, tbs, e;
+    uint8_t tag;
+    if (!der_next(&d, &tag, &c) || tag != 0x30) return false;          /* Certificate */
+    if (!der_next(&c, &tag, &tbs) || tag != 0x30) return false;        /* tbsCertificate */
+    while (der_next(&tbs, &tag, &e)) {
+        if (tag != 0xA3) continue;                                     /* [3] uzantilar */
+        struct der exts;
+        if (!der_next(&e, &tag, &exts) || tag != 0x30) return false;
+        struct der ext;
+        while (der_next(&exts, &tag, &ext)) {
+            struct der oid, val;
+            if (tag != 0x30 || !der_next(&ext, &tag, &oid) || tag != 0x06) continue;
+            if (oid.n != 3 || memcmp(oid.p, san_oid, 3)) continue;
+            if (!der_next(&ext, &tag, &val)) return false;
+            if (tag == 0x01 && !der_next(&ext, &tag, &val)) return false;   /* "kritik" bayragi */
+            if (tag != 0x04) return false;
+            struct der names, gn;
+            if (!der_next(&val, &tag, &names) || tag != 0x30) return false;
+            while (der_next(&names, &tag, &gn))
+                if (tag == 0x87 && gn.n == 4 && !memcmp(gn.p, want, 4)) return true;   /* iPAddress */
+            return false;
+        }
+    }
+    return false;
+}
+
+struct ip_check {
+    const br_x509_class *vtable;
+    const br_x509_class **inner;
+    uint32_t ip;
+    int      index;                              /* zincirdeki kacinci sertifika */
+    uint8_t  leaf[8192];
+    size_t   leaf_len;
+    bool     too_big;
+};
+static struct ip_check ipc;
+
+static void ipc_start_chain(const br_x509_class **ctx, const char *name) {
+    struct ip_check *x = (struct ip_check *)ctx;
+    (void)name;
+    x->index = -1; x->leaf_len = 0; x->too_big = false;
+    (*x->inner)->start_chain(x->inner, NULL);    /* ad denetimi yok: IP'yi biz denetleriz */
+}
+static void ipc_start_cert(const br_x509_class **ctx, uint32_t length) {
+    struct ip_check *x = (struct ip_check *)ctx;
+    x->index++;
+    (*x->inner)->start_cert(x->inner, length);
+}
+static void ipc_append(const br_x509_class **ctx, const unsigned char *buf, size_t len) {
+    struct ip_check *x = (struct ip_check *)ctx;
+    if (x->index == 0) {
+        if (x->leaf_len + len > sizeof x->leaf) x->too_big = true;
+        else { memcpy(x->leaf + x->leaf_len, buf, len); x->leaf_len += len; }
+    }
+    (*x->inner)->append(x->inner, buf, len);
+}
+static void ipc_end_cert(const br_x509_class **ctx) {
+    struct ip_check *x = (struct ip_check *)ctx;
+    (*x->inner)->end_cert(x->inner);
+}
+static unsigned ipc_end_chain(const br_x509_class **ctx) {
+    struct ip_check *x = (struct ip_check *)ctx;
+    unsigned err = (*x->inner)->end_chain(x->inner);
+    if (err) return err;                         /* zincir zaten guvenilmez */
+    if (x->too_big || !cert_has_ip(x->leaf, x->leaf_len, x->ip)) return BR_ERR_X509_BAD_SERVER_NAME;
+    return 0;
+}
+static const br_x509_pkey *ipc_get_pkey(const br_x509_class *const *ctx, unsigned *usages) {
+    const struct ip_check *x = (const struct ip_check *)ctx;
+    return (*x->inner)->get_pkey(x->inner, usages);
+}
+static const br_x509_class ip_check_class = {
+    sizeof(struct ip_check), ipc_start_chain, ipc_start_cert, ipc_append, ipc_end_cert, ipc_end_chain, ipc_get_pkey
+};
+
 static bool tls_start(const char *host) {
     /* Sunucu sertifikasinin gecerliligini olcmek icin saat: 0. yildan beri gun + saniye */
     long now = time_now();
@@ -206,6 +309,14 @@ static bool tls_start(const char *host) {
     uint8_t seed[64];                            /* cekirdegin rastgelelik havuzundan tohum */
     if (entropy(seed, sizeof seed) != sizeof seed) return false;
     br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);
+    uint32_t ip;
+    if (net_parse_ip(host, &ip) == 0) {          /* IP adresi: sertifikada IP olarak yazmali */
+        ipc.vtable = &ip_check_class;
+        ipc.inner = &xc.vtable;
+        ipc.ip = ip;
+        br_ssl_engine_set_x509(&sc.eng, &ipc.vtable);
+        host = NULL;                             /* IP adresi SNI olarak gonderilmez */
+    }
     if (!br_ssl_client_reset(&sc, host, 0)) return false;
     br_sslio_init(&ioc, &sc.eng, sock_read, NULL, sock_write, NULL);
     return true;

@@ -216,8 +216,9 @@ TEST_A7_QEMU := --qemu=-machine --qemu=i8042=off \
     --qemu=-device --qemu=ich9-intel-hda --qemu=-device --qemu=hda-output,audiodev=ses0
 
 TEST_TLS := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test\n{bekle:8000}mkdir -p /sistem\n\
-echo 10.0.2.2 deneme.pyos > /sistem/hosts\nindir -ca /disk1/ca.pem https://deneme.pyos:8443/selam.txt -\n{bekle:4000}\
+echo 10.0.2.2 deneme.pyos baska.pyos > /sistem/hosts\nindir -ca /disk1/ca.pem https://deneme.pyos:8443/selam.txt -\n{bekle:4000}\
 indir -ca /disk1/yanlis.pem https://deneme.pyos:8443/selam.txt -\n{bekle:3000}\
+indir -ca /disk1/ca.pem https://baska.pyos:8443/selam.txt -\n{bekle:3000}\
 indir -ca /disk1/ca.pem https://10.0.2.2:8443/selam.txt -\n{bekle:3000}indir https://deneme.pyos:8443/selam.txt -\n{bekle:4000}
 
 TEST_FIX := {tuş:ctrl-alt-t}{bekle:1500}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}bekle -y 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}\
@@ -288,8 +289,8 @@ test: $(ISO) $(DISK)
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && echo "TEST 4 BASARILI ($(BUILD)/test-a7.png)" || (echo "TEST 4 BASARISIZ ($(BUILD)/test-a7.log)"; exit 1)
 	@# TEST 5: Realtek RTL8139 ag karti (yoklamali surucu) ve HTTPS: kendi kok sertifikamiz,
-	@# "deneme.pyos" adina sertifikali yerel HTTPS sunucusu. Dogru kokle iner; baska kokle,
-	@# adres yerine IP ile ya da bilgisayarin kokleriyle (/sistem/sertifikalar.pem) reddedilir.
+	@# "deneme.pyos" ve 10.0.2.2 icin sertifikali yerel HTTPS sunucusu. Dogru kokle adla ve IP ile
+	@# iner; baska kokle, sertifikada olmayan adla ya da bilgisayarin kokleriyle reddedilir.
 	cp $(DISK) $(BUILD)/test-disk.img
 	mkdir -p $(BUILD)/tls $(BUILD)/disk-tls
 	cd $(BUILD)/tls && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 \
@@ -298,7 +299,7 @@ test: $(ISO) $(DISK)
 	       -days 30 -subj "/CN=Baska Kok" -addext "basicConstraints=critical,CA:TRUE" 2>/dev/null \
 	    && openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -keyout srv.key -out srv.csr \
 	       -subj "/CN=deneme.pyos" 2>/dev/null \
-	    && printf "subjectAltName=DNS:deneme.pyos\nextendedKeyUsage=serverAuth\n" > ext.cnf \
+	    && printf "subjectAltName=DNS:deneme.pyos,IP:10.0.2.2\nextendedKeyUsage=serverAuth\n" > ext.cnf \
 	    && openssl x509 -req -in srv.csr -CA ca.pem -CAkey ca.key -CAcreateserial -out srv.pem -days 10 \
 	       -extfile ext.cnf 2>/dev/null \
 	    && cat srv.pem ca.pem > zincir.pem && cp ca.pem yanlis.pem ../disk-tls/
@@ -310,7 +311,7 @@ test: $(ISO) $(DISK)
 	    --smp 4 --settle 3 --wait "masaüstü hazır" --qemu=-nic --qemu=user,model=rtl8139 --type "$(TEST_TLS)" > $(BUILD)/test-rtl.log; \
 	kill $$Y $$H 2>/dev/null; \
 	grep -q "rtl8139: Realtek RTL8139" $(BUILD)/test-rtl.log && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-rtl.log \
-	    && grep -q "^agdan usb bellege merhaba" $(BUILD)/test-rtl.log \
+	    && [ "$$(grep -c '^agdan usb bellege merhaba' $(BUILD)/test-rtl.log)" -ge 2 ] \
 	    && grep -q "güvenilir bir köke bağlanmıyor" $(BUILD)/test-rtl.log \
 	    && grep -q "sertifika bu adrese ait değil" $(BUILD)/test-rtl.log \
 	    && [ "$$(grep -c 'güvenilir bir köke bağlanmıyor' $(BUILD)/test-rtl.log)" -ge $(if $(CA_BUNDLE),2,1) ] \
