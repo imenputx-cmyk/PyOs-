@@ -8,6 +8,7 @@
 #include <spinlock.h>
 #include <kprintf.h>
 #include <string.h>
+#include <vmm.h>
 
 #define CONFIG_ADDRESS 0xCF8
 #define CONFIG_DATA    0xCFC
@@ -117,7 +118,7 @@ static void add_device(uint8_t bus, uint8_t dev, uint8_t fn) {
     in->subclass   = (cls >> 16) & 0xFF;
     in->prog_if    = (cls >> 8) & 0xFF;
     in->irq_line   = pci_read(d, 0x3C, 1);
-    in->has_msi    = find_cap(d, 0x05) != 0;
+    in->has_msi    = find_cap(d, 0x05) != 0 || find_cap(d, 0x11) != 0;   /* MSI ya da MSI-X */
     read_bars(d);
 }
 
@@ -168,5 +169,32 @@ int pci_enable_msi(struct pci_device *d, uint8_t vector, uint32_t lapic_id) {
     pci_write(d, cap + 2, 2, ctrl);
     uint16_t cmd = (uint16_t)pci_read(d, 0x04, 2);
     pci_write(d, 0x04, 2, cmd | (1u << 10));                   /* eski INTx hattini kapat */
+    return 0;
+}
+
+bool pci_has_msi(struct pci_device *d) { return find_cap(d, 0x05) != 0; }
+
+/* MSI-X: kesme adresleri ayar alaninda degil, aygitin bir BAR'indaki tabloda durur.
+ * Her girdi 16 bayt: adres (alt, ust), veri (vektor), denetim (bit 0 = maskeli). */
+int pci_enable_msix(struct pci_device *d, uint8_t vector, uint32_t lapic_id) {
+    uint8_t cap = find_cap(d, 0x11);
+    if (!cap) return -1;
+    uint16_t ctrl = (uint16_t)pci_read(d, cap + 2, 2);
+    if (!d->msix_table) {
+        uint32_t tbl = pci_read(d, cap + 4, 4);
+        int bir = tbl & 7;
+        if (bir >= PCI_BAR_COUNT || !d->info.bar[bir] || d->info.bar_io[bir]) return -1;
+        uint32_t entries = (ctrl & 0x7FF) + 1;
+        d->msix_table = vmm_map_mmio(d->info.bar[bir] + (tbl & ~7u), entries * 16);
+    }
+    uint16_t cmd = (uint16_t)pci_read(d, 0x04, 2);
+    pci_write(d, 0x04, 2, cmd | (1u << 1) | (1u << 10));      /* bellek erisimi acik, INTx kapali */
+    pci_write(d, cap + 2, 2, ctrl | (1u << 15) | (1u << 14)); /* acik ama hepsi maskeli (ayarlarken) */
+    volatile uint32_t *e = d->msix_table;
+    e[0] = 0xFEE00000u | (lapic_id << 12);
+    e[1] = 0;
+    e[2] = vector;
+    e[3] = 0;                                                 /* bu girdinin maskesi kalkar */
+    pci_write(d, cap + 2, 2, (ctrl | (1u << 15)) & ~(1u << 14));
     return 0;
 }

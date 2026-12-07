@@ -90,4 +90,11 @@ struct spawn_req {
 #define E_ISDIR   21       /* bu bir klasor */
 #define E_NOSPC   28       /* diskte yer kalmadi */
 #define E_NAMETOOLONG 36   /* ad cok uzun */
+#define E_ADDRINUSE  98    /* adres (port) kullanimda */
+#define E_NETUNREACH 101   /* aga ulasilamiyor */
+#define E_CONNRESET  104   /* baglanti karsi tarafca kesildi */
+#define E_NOTCONN    107   /* bagli degil */
+#define E_TIMEDOUT   110   /* sure doldu */
+#define E_CONNREFUSED 111  /* baglanti reddedildi */
+#define E_HOSTUNREACH 113  /* bilgisayara ulasilamiyor */
 #define E_NOTEMPTY 39      /* klasor bos degil */

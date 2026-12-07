@@ -200,12 +200,21 @@ static int mouse_cmd(uint8_t cmd) {
     return wait_input() ? (int)io_in8(0x60) : -1;  /* 0xFA = tamam */
 }
 
+static void drain(void) {                        /* bekleyen eski baytlari at */
+    for (int i = 0; i < 64 && (io_in8(0x64) & 1); i++) { io_in8(0x60); sleep_ms(1); }
+}
+
 static void mouse_init(void) {
+    /* Surucu yeniden baslarken denetleyicide eski bir tus kodu kalmis olabilir
+     * (orn. Enter'in birakilmasi). Onu ayar baytı sanip yazarsak klavye kesmesi kapanir. */
+    drain();
     wait_output(); io_out8(0x64, 0xA8);          /* fare kanalini ac */
+    drain();
     wait_output(); io_out8(0x64, 0x20);          /* ayar baytini oku */
     if (!wait_input()) return;
     uint8_t cfg = (uint8_t)io_in8(0x60);
-    cfg |= 0x02;                                 /* fare kesmesi (IRQ 12) acik */
+    cfg |= 0x01 | 0x02;                          /* klavye (IRQ 1) ve fare (IRQ 12) kesmeleri acik */
+    cfg &= ~0x10;                                /* klavye saati acik */
     cfg &= ~0x20;                                /* fare saati acik */
     wait_output(); io_out8(0x64, 0x60);
     wait_output(); io_out8(0x60, cfg);

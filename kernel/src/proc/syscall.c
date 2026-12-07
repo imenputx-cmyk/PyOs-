@@ -253,7 +253,10 @@ static int64_t sys_irq_bind_msi(int64_t h) {
     }
     int err = ipc_msi_bind(&p->handles, d->msi_slot, (int)h);
     if (err) return err;
-    if (pci_enable_msi(d, (uint8_t)(VEC_MSI_BASE + d->msi_slot - 16), cpu_get(0)->lapic_id) < 0) return -E_IO;
+    uint8_t vec = (uint8_t)(VEC_MSI_BASE + d->msi_slot - 16);
+    int ok = pci_has_msi(d) ? pci_enable_msi(d, vec, cpu_get(0)->lapic_id)
+                            : pci_enable_msix(d, vec, cpu_get(0)->lapic_id);
+    if (ok < 0) return -E_IO;
     return d->msi_slot;
 }
 

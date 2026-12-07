@@ -88,6 +88,11 @@ int  ipc_reply(struct ipc_msg *req, struct ipc_msg *resp);        /* istegin cev
 int  name_register(const char *name, int port);
 int  name_lookup(const char *name);                               /* tutamak ya da -hata */
 int  name_wait(const char *name, int timeout_ms);                 /* kaydolana kadar bekle */
+/* Disk suruculeri: argv'deki "<surucu>-hazir" adlarini bekle (oncekiler numara alsin),
+ * ilk bos "diskN" adini al (N ya da -hata), bitince "<ad>-hazir" olarak duyur. */
+void storage_wait(int argc, char **argv);
+int  disk_register(int port);
+int  storage_ready(const char *driver, int port);
 
 int printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int puts(const char *s);

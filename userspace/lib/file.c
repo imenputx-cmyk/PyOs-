@@ -565,6 +565,13 @@ const char *strerror(int e) {
     case E_SRCH:         return "böyle bir süreç yok";
     case E_INTR:         return "kesildi";
     case E_XDEV:         return "farklı diskler arasında taşınamaz";
+    case E_ADDRINUSE:    return "adres kullanımda";
+    case E_NETUNREACH:   return "ağa ulaşılamıyor";
+    case E_CONNRESET:    return "bağlantı karşı tarafça kesildi";
+    case E_NOTCONN:      return "bağlı değil";
+    case E_TIMEDOUT:     return "süre doldu";
+    case E_CONNREFUSED:  return "bağlantı reddedildi";
+    case E_HOSTUNREACH:  return "bilgisayara ulaşılamıyor";
     case E_NOENT:        return "böyle bir dosya ya da klasör yok";
     case E_IO:           return "disk hatası";
     case E_NOEXEC:       return "çalıştırılabilir bir program değil";

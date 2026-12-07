@@ -7,6 +7,7 @@
 #include <ipc.h>
 #include <pci.h>
 #include <timer.h>
+#include <string.h>
 
 struct service {
     const char        *program;
@@ -14,6 +15,7 @@ struct service {
     const char        *args;           /* "ad\0arg1\0..." (NULL: arguman yok) */
     size_t             args_len;
     bool               optional;       /* gerekmiyorsa (orn. ikinci disk yok) sessizce biter */
+    bool               storage;        /* disk surucusu: oncekiler "hazir" deyince disk numarasi alir */
     const char        *description;
     struct spawn_opts  opts;
     bool               restart;        /* cokerse yeniden baslat */
@@ -23,14 +25,21 @@ struct service {
     uint32_t           restarts;
     uint64_t           started_at;     /* ms */
     uint32_t           quick_fails;    /* baslar baslamaz arka arkaya cokme sayisi */
+    char               argbuf[96];
 };
 
 static struct service services[] = {
     { .program = "isimler", .description = "isim sunucusu",   .opts = { .name_server = true } },
     { .program = "klavye",  .description = "klavye ve fare sürücüsü",
       .opts = { .io_base = 0x60, .io_count = 5, .irq_mask = (1u << 1) | (1u << 12) }, .restart = true },
+    /* Disk suruculeri sirayla numara alir (disk0 = kok): her biri kendinden oncekilerin
+     * "<ad>-hazir" kaydini bekler, sonra ilk bos diskN adini alir. */
     { .program = "ahci",    .description = "SATA disk sürücüsü", .opts = { .dma = true }, .restart = true,
-      .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_SATA, .pci_progif = PCI_PROGIF_AHCI },
+      .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_SATA, .pci_progif = PCI_PROGIF_AHCI,
+      .storage = true },
+    { .program = "nvme",    .description = "NVMe disk sürücüsü", .opts = { .dma = true }, .restart = true,
+      .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_NVM, .pci_progif = PCI_PROGIF_NVME,
+      .storage = true, .optional = true },
     { .program = "dosya",   .description = "dosya sistemi (FAT32)", .restart = true },
     /* Ek diskler: her biri icin ayri dosya sunucusu (/disk1, /disk2, /disk3). Disk yoksa biter. */
 #define EXTRA_DISK(n) { .program = "dosya", .name = "dosya" #n, .description = "disk" #n " dosya sistemi", \
@@ -43,7 +52,25 @@ static bool start(struct service *s) {
     if (s->needs_pci && !s->opts.pci) {
         size_t idx = 0;
         s->opts.pci = pci_find_class(s->pci_class, s->pci_sub, s->pci_progif, &idx);
-        if (!s->opts.pci) { klog(LOG_WARN, "%s için aygıt bulunamadı", s->description); return false; }
+        if (!s->opts.pci) {
+            if (!s->optional) klog(LOG_WARN, "%s için aygıt bulunamadı", s->description);
+            return false;
+        }
+    }
+    if (s->storage) {                      /* arguman: once beklenecek suruculer */
+        size_t n = 0;
+        const char *self = s->name ? s->name : s->program;
+        size_t l = strlen(self) + 1;
+        memcpy(s->argbuf, self, l); n += l;
+        for (struct service *o = services; o < s; o++) {
+            if (!o->storage || !o->pid) continue;
+            const char *on = o->name ? o->name : o->program;
+            if (n + strlen(on) + 7 > sizeof s->argbuf) break;
+            l = strlen(on);
+            memcpy(s->argbuf + n, on, l); n += l;
+            memcpy(s->argbuf + n, "-hazir", 7); n += 7;
+        }
+        s->args = s->argbuf; s->args_len = n;
     }
     const struct module *m = module_find(s->program);
     if (!m) { klog(LOG_ERROR, "Servis programı bulunamadı: %s", s->program); return false; }
@@ -92,7 +119,7 @@ static void supervisor(void *arg) {
 
 void services_start(void) {
     for (size_t i = 0; i < SERVICE_COUNT; i++) {
-        if (start(&services[i]) && !services[i].optional)   /* ek diskler kendi mesajini yazar */
+        if (start(&services[i]) && (!services[i].optional || services[i].needs_pci))   /* ek diskler kendi mesajini yazar */
             klog(LOG_OK, "%s başladı: %s (süreç %lu)", services[i].description, services[i].program, services[i].pid);
     }
     thread_create_kernel("gözetmen", supervisor, NULL);

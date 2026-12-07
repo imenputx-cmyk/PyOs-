@@ -1041,16 +1041,14 @@ static int mount(void) {
 }
 
 int main(int argc, char **argv) {
-    /* "dosya disk2": ikinci (ucuncu...) disk. Surucu disk0'i en son kaydeder:
-     * disk0 gorundukten sonra diskN yoksa o disk takili degildir, sessizce cik. */
+    /* "dosya disk2": ikinci (ucuncu...) disk. 30 saniyede gelmezse takili degildir, sessizce cik. */
     if (argc > 1 && strncmp(argv[1], "disk", 4) == 0 && argv[1][4] >= '1' && argv[1][4] <= '9' && !argv[1][5]) {
         disk_no = argv[1][4] - '0';
         snprintf(disk_name, sizeof disk_name, "disk%d", disk_no);
         snprintf(my_name, sizeof my_name, "dosya%d", disk_no);
-        int d0 = name_wait("disk0", 5000);
-        if (d0 < 0) return 0;
-        handle_close(d0);
-        int dn = name_lookup(disk_name);
+        /* Disk suruculeri sirayla acilir (USB yavas): bir sure bekle, gelmezse disk yoktur. */
+        int dn = -1;
+        for (int t = 0; t < 300 && (dn = name_lookup(disk_name)) == -E_NOENT; t++) sleep_ms(100);
         if (dn < 0) return 0;
         handle_close(dn);
     }
