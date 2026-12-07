@@ -78,6 +78,7 @@ struct spawn_req {
 #define E_AGAIN   11       /* simdi olmaz, sonra tekrar dene */
 #define E_NOMEM   12       /* bellek yetmedi */
 #define E_FAULT   14       /* gecersiz bellek adresi */
+#define E_BUSY    16       /* mesgul (baska biri kullaniyor) */
 #define E_EXIST   17       /* zaten var */
 #define E_INVAL   22       /* gecersiz arguman */
 #define E_MFILE   24       /* tutamak tablosu dolu */

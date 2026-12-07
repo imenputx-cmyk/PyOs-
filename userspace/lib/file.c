@@ -566,6 +566,7 @@ const char *strerror(int e) {
     case E_INTR:         return "kesildi";
     case E_XDEV:         return "farklı diskler arasında taşınamaz";
     case E_ADDRINUSE:    return "adres kullanımda";
+    case E_BUSY:         return "meşgul (başka bir program kullanıyor)";
     case E_NETUNREACH:   return "ağa ulaşılamıyor";
     case E_CONNRESET:    return "bağlantı karşı tarafça kesildi";
     case E_NOTCONN:      return "bağlı değil";

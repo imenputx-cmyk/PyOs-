@@ -4,11 +4,14 @@
 Gercek bir disk gibi: ilk sektorde MBR bolum tablosu, 1 MiB'den itibaren
 tek bir FAT32 bolumu. Programlar /bin klasorune, disk/ klasorundekiler koke kopyalanir.
 
-Kullanim: mkdisk.py cikti.img boyut_MiB disk_klasoru program1 program2 ...
+Kullanim: mkdisk.py cikti.img boyut_MiB disk_klasoru program1 program2 ... [/hedef/yol=kaynak ...]
+("=" iceren argumanlar program degil, diske eklenecek baska dosyalardir; orn. olusturulan ses dosyasi.)
 Gerekenler: mkfs.fat (dosfstools) ve mcopy (mtools)."""
 import os, re, struct, subprocess, sys, tempfile
 
-out, size_mib, tree, programs = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4:]
+out, size_mib, tree, rest = sys.argv[1], int(sys.argv[2]), sys.argv[3], sys.argv[4:]
+programs = [a for a in rest if '=' not in a]
+extras = [a.split('=', 1) for a in rest if '=' in a]
 SECTOR, START = 512, 2048                       # bolum 1 MiB'den baslar
 total = size_mib * 1024 * 1024 // SECTOR
 
@@ -80,10 +83,17 @@ with tempfile.TemporaryDirectory() as tmp:
         small = os.path.join(tmp, os.path.basename(p))
         subprocess.run(['strip', '--strip-debug', p, '-o', small], check=True)
         put(f'/bin/{os.path.basename(p)}', small)
+made = {'', '/bin'}
 for root, dirs, files in os.walk(tree):
     rel = os.path.relpath(root, tree)
     prefix = '' if rel == '.' else '/' + rel.replace(os.sep, '/')
     for d in sorted(dirs):
-        put(f'{prefix}/{d}')
+        put(f'{prefix}/{d}'); made.add(f'{prefix}/{d}')
     for fn in sorted(files):
         put(f'{prefix}/{fn}', os.path.join(root, fn))
+for dest, src in extras:
+    parts = dest.strip('/').split('/')
+    for i in range(1, len(parts)):              # eksik klasorleri ac
+        folder = '/' + '/'.join(parts[:i])
+        if folder not in made: put(folder); made.add(folder)
+    put('/' + '/'.join(parts), src)

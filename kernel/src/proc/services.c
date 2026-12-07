@@ -49,6 +49,9 @@ static struct service services[] = {
       .needs_pci = true, .pci_class = PCI_CLASS_NETWORK, .pci_sub = PCI_SUB_ETHERNET, .pci_progif = 0,
       .optional = true },
     { .program = "ag",      .description = "ağ sunucusu (TCP/IP)", .restart = true, .optional = true },
+    { .program = "ses",     .description = "ses sürücüsü (Intel HDA)", .opts = { .dma = true }, .restart = true,
+      .needs_pci = true, .pci_class = PCI_CLASS_MULTIMEDIA, .pci_sub = PCI_SUB_HDA, .pci_progif = 0,
+      .optional = true },
     /* Ek diskler: her biri icin ayri dosya sunucusu (/disk1, /disk2, /disk3). Disk yoksa biter. */
 #define EXTRA_DISK(n) { .program = "dosya", .name = "dosya" #n, .description = "disk" #n " dosya sistemi", \
       .args = "dosya" #n "\0disk" #n, .args_len = sizeof("dosya" #n "\0disk" #n), .restart = true, .optional = true, .silent = true }

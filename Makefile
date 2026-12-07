@@ -132,8 +132,14 @@ $(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 # ---- Disk: FAT32 kalibi. Programlar /bin'e, disk/ klasorundekiler koke ----
 QEMU_DISK  = -boot d -drive file=$(DISK),format=raw,if=none,id=disk0 -device ide-hd,drive=disk0,bus=ide.0
 
-$(DISK): $(USER_PROGRAMS) $(shell find disk -type f) tools/mkdisk.py
-	python3 tools/mkdisk.py $@ $(DISK_SIZE) disk $(USER_PROGRAMS)
+# Ornek ses dosyasi derlemede uretilir (depoya ikili dosya koymamak icin)
+SAMPLE_WAV := $(BUILD)/ornek.wav
+$(SAMPLE_WAV): tools/ornek_ses.py
+	@mkdir -p $(BUILD)
+	python3 tools/ornek_ses.py $@
+
+$(DISK): $(USER_PROGRAMS) $(shell find disk -type f) tools/mkdisk.py $(SAMPLE_WAV)
+	python3 tools/mkdisk.py $@ $(DISK_SIZE) disk $(USER_PROGRAMS) "/müzik/neşeye-övgü.wav=$(SAMPLE_WAV)"
 
 disk: $(DISK)
 
@@ -159,6 +165,17 @@ say ağaç/yeni.txt > /t2.txt\nmkdir -p a/b/c\nrm -r a\nmerhaba bir iki > /t3.tx
 cat /t1.txt /t2.txt /t3.txt /t4.txt\n
 
 # Test 3: eksikler. Ctrl+C (masaustu ve metin), pano (editor -> terminal), ikinci disk, cozunurluk.
+# Asama 7 testi: masaustunden cikip metin ekraninda (cikti seri porta da gider) calisir
+TEST_A7 := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test > /t1.txt\n{bekle:3000}\
+indir http://10.0.2.2:8123/selam.txt /disk2/selam.txt\n{bekle:2000}cat /disk2/selam.txt /disk2/usb.txt /disk1/merhaba.txt\n\
+cal -ton 440 600\n{bekle:2000}cat /t1.txt\n{bekle}
+TEST_A7_QEMU := --qemu=-machine --qemu=i8042=off \
+    --qemu=-device --qemu=qemu-xhci,id=xhci --qemu=-device --qemu=usb-kbd,bus=xhci.0 --qemu=-device --qemu=usb-mouse,bus=xhci.0 \
+    --qemu=-drive --qemu=file=$(BUILD)/test-usb.img,format=raw,if=none,id=usbdisk \
+    --qemu=-device --qemu=usb-storage,drive=usbdisk,bus=xhci.0 \
+    --qemu=-audiodev --qemu=wav,id=ses0,path=$(BUILD)/test-ses.wav \
+    --qemu=-device --qemu=ich9-intel-hda --qemu=-device --qemu=hda-output,audiodev=ses0
+
 TEST_FIX := {tuş:ctrl-alt-t}{bekle:1500}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}bekle -y 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}\
 echo gui-ctrlc-tamam > /t5.txt\nls /disk1 > /t6.txt\ncat /disk1/merhaba.txt > /t7.txt\ndf > /t8.txt\n\
 cp /disk1/merhaba.txt /kopya.txt\n{bekle}editor /t9.txt\n{bekle:2000}pano-tamam{tuş:ctrl-a}{tuş:ctrl-c}{tuş:ctrl-s}{bekle:500}{tuş:ctrl-q}{bekle:1000}\
@@ -198,3 +215,29 @@ test: $(ISO) $(DISK)
 	    && dd if=$(BUILD)/test-disk2.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && echo "TEST 3 BASARILI ($(BUILD)/test-fix.png)" || (echo "TEST 3 BASARISIZ ($(BUILD)/test-fix.log)"; exit 1)
+	@# TEST 4 (Asama 7): PS/2 kapali (klavye ve fare USB'den), NVMe ve USB bellek, ag, ses
+	cp $(DISK) $(BUILD)/test-disk.img
+	mkdir -p $(BUILD)/disk-nvme $(BUILD)/disk-usb $(BUILD)/www
+	echo "nvme diskten merhaba" > $(BUILD)/disk-nvme/merhaba.txt
+	echo "usb bellekten merhaba" > $(BUILD)/disk-usb/usb.txt
+	echo "agdan usb bellege merhaba" > $(BUILD)/www/selam.txt
+	LABEL=NVME python3 tools/mkdisk.py $(BUILD)/test-nvme.img $(DISK_SIZE) $(BUILD)/disk-nvme
+	LABEL=USBBELLEK python3 tools/mkdisk.py $(BUILD)/test-usb.img $(DISK_SIZE) $(BUILD)/disk-usb
+	rm -f $(BUILD)/test-ses.wav
+	timeout 150 python3 tools/yanki_sunucu.py 140 & \
+	timeout 150 python3 -m http.server 8123 --bind 127.0.0.1 --directory $(BUILD)/www > /dev/null 2>&1 & \
+	sleep 1; \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-a7.png --disk $(BUILD)/test-disk.img --nvme $(BUILD)/test-nvme.img \
+	    --smp 4 --settle 3 --wait "masaüstü hazır" $(TEST_A7_QEMU) --type "$(TEST_A7)" > $(BUILD)/test-a7.log; \
+	grep -q "klavye: PS/2 denetleyicisi yok" $(BUILD)/test-a7.log && grep -q "usb: klavye:" $(BUILD)/test-a7.log \
+	    && grep -q "nvme: disk1:" $(BUILD)/test-a7.log && grep -q "usb: disk2:" $(BUILD)/test-a7.log \
+	    && grep -q '"USBBELLEK" /disk2' $(BUILD)/test-a7.log && grep -q "oturum kapatıldı" $(BUILD)/test-a7.log \
+	    && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-a7.log && grep -q "^agdan usb bellege merhaba" $(BUILD)/test-a7.log \
+	    && grep -q "^nvme diskten merhaba" $(BUILD)/test-a7.log && grep -q "^usb bellekten merhaba" $(BUILD)/test-a7.log \
+	    && grep -q "ses: Intel HDA" $(BUILD)/test-a7.log && ! grep -q "çöktü" $(BUILD)/test-a7.log \
+	    && python3 tools/wav_frekans.py $(BUILD)/test-ses.wav 430 450 \
+	    && dd if=$(BUILD)/test-usb.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && dd if=$(BUILD)/test-nvme.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && echo "TEST 4 BASARILI ($(BUILD)/test-a7.png)" || (echo "TEST 4 BASARISIZ ($(BUILD)/test-a7.log)"; exit 1)
