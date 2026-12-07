@@ -21,7 +21,7 @@ with open(out, 'wb') as f:
     mbr[510:512] = b'\x55\xaa'
     f.write(mbr)
 
-subprocess.run(['mkfs.fat', '-F', '32', '-n', 'PYOS', '--offset', str(START), out,
+subprocess.run(['mkfs.fat', '-F', '32', '-n', os.environ.get('LABEL', 'PYOS'), '--offset', str(START), out,
                 str((total - START) * SECTOR // 1024)], check=True, stdout=subprocess.DEVNULL)
 img = f'{out}@@{START * SECTOR}'
 env = dict(os.environ, MTOOLS_SKIP_CHECK='1', LC_ALL='C.UTF-8')   # mtools adlari UTF-8 okusun

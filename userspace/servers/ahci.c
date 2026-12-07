@@ -10,7 +10,8 @@
  *  - Komut bitince denetleyici kesme (MSI) gonderir; cekirdek bunu portumuza
  *    mesaj olarak iletir.
  *
- * Istemciler "disk0" adiyla bulup BLK_* isteklerini gonderir (pyos/block.h). */
+ * Her SATA disk "disk0", "disk1"... adiyla kaydolur (hepsi ayni porta; istekteki
+ * arg3 diski secer). Istemciler BLK_* isteklerini gonderir (pyos/block.h). */
 #include <pyos.h>
 #include <pyos/block.h>
 
@@ -336,10 +337,15 @@ int main(void) {
                (unsigned long)(disks[i].sectors / 2048));
     if (disk_count == 0) { printf("ahci: bağlı SATA disk yok\n"); return 0; }
 
-    /* Simdilik ilk disk "disk0" olarak sunuluyor. */
-    struct disk *d = &disks[0];
+    /* Her disk bir adla kaydolur. disk0 en son: onu goren istemci digerlerinin
+     * de hazir oldugunu bilir (ek disklerin dosya sunuculari buna guvenir). */
     int port = port_create();
-    if (port < 0 || name_register("disk0", port) < 0) { printf("ahci: disk0 kaydedilemedi\n"); return 1; }
+    if (port < 0) return 1;
+    for (int i = disk_count - 1; i >= 0; i--) {
+        char name[8];
+        snprintf(name, sizeof name, "disk%d", i);
+        if (name_register(name, port) < 0) { printf("ahci: %s kaydedilemedi\n", name); return 1; }
+    }
 
     struct ipc_msg m;
     int reply = IPC_NO_HANDLE;
@@ -347,6 +353,9 @@ int main(void) {
         if (port_reply_wait(reply, &m, port) < 0) { reply = IPC_NO_HANDLE; continue; }
         reply = m.reply;
         long r;
+        int di = (int)m.arg[BLK_ARG_DISK];
+        struct disk *d = di >= 0 && di < disk_count ? &disks[di] : NULL;
+        if (!d && m.type != BLK_ATTACH) m.type = 0;      /* boyle disk yok */
         switch (m.type) {
         case BLK_INFO:
             r = (long)d->sectors;
@@ -357,6 +366,7 @@ int main(void) {
         case BLK_READ:    r = transfer(d, find_client(m.sender), (uint64_t)m.arg[0], (uint64_t)m.arg[1], (uint64_t)m.arg[2], false); break;
         case BLK_WRITE:   r = transfer(d, find_client(m.sender), (uint64_t)m.arg[0], (uint64_t)m.arg[1], (uint64_t)m.arg[2], true); break;
         case BLK_FLUSH:   r = run_command(d, ATA_FLUSH_EXT, 0, 0, false, NULL, 0); break;
+        case 0:           r = -E_NOENT; break;
         default:          r = -E_NOSYS; break;
         }
         if (m.cap >= 0) handle_close(m.cap);           /* beklenmeyen tutamaklari biriktirme */

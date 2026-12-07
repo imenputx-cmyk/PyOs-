@@ -8,44 +8,59 @@
 #include <pyos.h>
 #include <pyos/fs.h>
 #include <pyos/keyboard.h>
+#include <pyos/console.h>
 
 int errno;
 
-/* ---- Dosya servisiyle baglanti ---- */
+/* ---- Dosya servisleriyle baglanti ----
+ * Her disk icin ayri bir dosya sunucusu vardir ("birim"): 0. birim "dosya"
+ * (kok klasor), 1. birim "dosya1" (/disk1 klasoru), ... Yol hangi birime
+ * dusuyorsa istek o sunucuya gider. Her sunucuyla ayri bir paylasilan tampon. */
 
-static int      fs = -1;
-static uint8_t *fsbuf;
-static int      fsbuf_h = -1;
+#define MAX_VOL 4
+struct vol { int fs; uint8_t *buf; int buf_h; int8_t state; };   /* state: 0 bilinmiyor, 1 var, -1 yok */
+static struct vol vols[MAX_VOL] = { { -1, NULL, -1, 0 }, { -1, NULL, -1, 0 }, { -1, NULL, -1, 0 }, { -1, NULL, -1, 0 } };
 
-static int fs_connect(void) {
-    if (fs >= 0) { handle_close(fs); fs = -1; }
-    int h = name_wait("dosya", 3000);
-    if (h < 0) return h;
-    if (fsbuf_h < 0) {
-        fsbuf_h = mem_create(FS_BUFFER_SIZE, 0);
-        if (fsbuf_h < 0) { handle_close(h); return fsbuf_h; }
-        fsbuf = mem_map(fsbuf_h);
-        if ((long)fsbuf < 0) { handle_close(h); return (int)(long)fsbuf; }
+static int fs_connect(int v) {
+    struct vol *vo = &vols[v];
+    if (vo->fs >= 0) { handle_close(vo->fs); vo->fs = -1; }
+    char name[16] = "dosya";
+    if (v) snprintf(name, sizeof name, "dosya%d", v);
+    int h = v ? name_lookup(name) : name_wait(name, 3000);   /* ek disk yoksa beklemeyiz */
+    if (h < 0) { if (v) vo->state = -1; return v ? -E_NOENT : h; }
+    if (vo->buf_h < 0) {
+        vo->buf_h = mem_create(FS_BUFFER_SIZE, 0);
+        if (vo->buf_h < 0) { handle_close(h); return vo->buf_h; }
+        vo->buf = mem_map(vo->buf_h);
+        if ((long)vo->buf < 0) { handle_close(h); vo->buf = NULL; return -E_NOMEM; }
     }
     struct ipc_msg m, r;
     msg_init(&m, FS_ATTACH);
-    m.cap = fsbuf_h;
+    m.cap = vo->buf_h;
     int err = ipc_call(h, &m, &r);
     if (!err) err = (int)r.arg[0];
     if (err < 0) { handle_close(h); return err; }
-    fs = h;
+    vo->fs = h;
+    vo->state = 1;
     return 0;
 }
 
-/* Istegi gonder, cevabi m'ye yaz. Sonuc: arg0 (>= 0) ya da -hata. */
-static long fs_call(struct ipc_msg *m) {
-    if (fs < 0) { int e = fs_connect(); if (e < 0) return e; }
+/* v. birim (ek disk) takili mi? Sonuc surec boyunca saklanir. */
+static bool vol_present(int v) {
+    if (v <= 0 || v >= MAX_VOL) return v == 0;
+    if (vols[v].state == 0) fs_connect(v);
+    return vols[v].state > 0;
+}
+
+/* Istegi v. birime gonder, cevabi m'ye yaz. Sonuc: arg0 (>= 0) ya da -hata. */
+static long fs_call_vol(int v, struct ipc_msg *m) {
+    if (vols[v].fs < 0) { int e = fs_connect(v); if (e < 0) return e; }
     struct ipc_msg r;
-    int err = ipc_call(fs, m, &r);
+    int err = ipc_call(vols[v].fs, m, &r);
     if (err == -E_PIPE) {                      /* servis yeniden baslamis olabilir */
-        int e = fs_connect();
+        int e = fs_connect(v);
         if (e < 0) return e;
-        err = ipc_call(fs, m, &r);
+        err = ipc_call(vols[v].fs, m, &r);
     }
     if (err) return err;
     *m = r;
@@ -95,19 +110,34 @@ int path_resolve(const char *path, char *out, size_t size) {
     return 0;
 }
 
-static long put_path(const char *path, size_t off) {
+/* "/disk2/a/b" -> birim 2, "/a/b". Ek disk takili degilse her sey 0. birimde. */
+static int vol_of(const char *abs, const char **rest) {
+    *rest = abs;
+    if (strncmp(abs, "/disk", 5) != 0 || abs[5] < '1' || abs[5] >= '0' + MAX_VOL) return 0;
+    if (abs[6] != '\0' && abs[6] != '/') return 0;
+    int v = abs[5] - '0';
+    if (!vol_present(v)) return 0;
+    *rest = abs[6] ? abs + 6 : "/";
+    return v;
+}
+
+/* Yolu coz, ait oldugu birimin tamponuna (off konumuna) yaz. *vol: birim. */
+static long put_path(const char *path, size_t off, int *vol) {
     char abs[FS_PATH_MAX];
     int e = path_resolve(path, abs, sizeof abs);
     if (e < 0) return e;
-    if (fs < 0 && (e = fs_connect()) < 0) return e;
-    memcpy(fsbuf + off, abs, strlen(abs) + 1);
-    return (long)strlen(abs) + 1;
+    const char *rest;
+    int v = vol_of(abs, &rest);
+    if (vols[v].fs < 0 && (e = fs_connect(v)) < 0) return e;
+    memcpy(vols[v].buf + off, rest, strlen(rest) + 1);
+    *vol = v;
+    return (long)strlen(rest) + 1;
 }
 
 /* ---- Dosya numaralari ---- */
 
 #define MAX_FD 32
-struct fdesc { bool used; bool dir; int id; int flags; uint64_t off; };
+struct fdesc { bool used; bool dir; int id; int flags; uint64_t off; int vol; };
 static struct fdesc fds[MAX_FD];
 
 static struct fdesc *fd_get(int fd) {
@@ -116,7 +146,8 @@ static struct fdesc *fd_get(int fd) {
 }
 
 int open(const char *path, int flags, ...) {
-    long e = put_path(path, 0);
+    int vol;
+    long e = put_path(path, 0, &vol);
     if (e < 0) return (int)fail(e);
     int fd = 3;
     while (fd < MAX_FD && fds[fd].used) fd++;
@@ -124,10 +155,10 @@ int open(const char *path, int flags, ...) {
     struct ipc_msg m;
     msg_init(&m, FS_OPEN);
     m.arg[0] = flags;
-    long id = fs_call(&m);
+    long id = fs_call_vol(vol, &m);
     if (id < 0) return (int)fail(id);
     fds[fd] = (struct fdesc){ true, (m.arg[2] & FS_ATTR_DIR) != 0, (int)id, flags,
-                              (flags & O_APPEND) ? (uint64_t)m.arg[1] : 0 };
+                              (flags & O_APPEND) ? (uint64_t)m.arg[1] : 0, vol };
     return fd;
 }
 
@@ -138,8 +169,38 @@ int close(int fd) {
     msg_init(&m, FS_CLOSE);
     m.arg[0] = f->id;
     f->used = false;
-    long e = fs_call(&m);
+    long e = fs_call_vol(f->vol, &m);
     return e < 0 ? (int)fail(e) : 0;
+}
+
+/* ---- Grafik terminal (KONSOL ortam degiskeni) ---- */
+
+static int term = -2;                 /* -2: henuz bakilmadi, -1: terminal yok */
+
+static int terminal(void) {
+    if (term != -2) return term;
+    term = -1;
+    const char *name = getenv("KONSOL");
+    if (name && *name) term = name_wait(name, 1000);
+    if (term < 0) term = -1;
+    return term;
+}
+
+static long terminal_write(const char *buf, size_t n) {
+    int t = terminal();
+    if (t < 0) return -1;
+    for (size_t done = 0; done < n; ) {
+        size_t chunk = n - done < IPC_DATA_MAX ? n - done : IPC_DATA_MAX;
+        /* UTF-8 karakteri ikiye bolme */
+        while (chunk < n - done && chunk > 1 && (buf[done + chunk] & 0xC0) == 0x80) chunk--;
+        struct ipc_msg m, r;
+        msg_init(&m, CON_WRITE);
+        memcpy(m.data, buf + done, chunk);
+        m.length = (uint32_t)chunk;
+        if (ipc_call(t, &m, &r) < 0) { handle_close(t); term = -1; return done ? (long)done : -1; }
+        done += chunk;
+    }
+    return (long)n;
 }
 
 /* ---- Klavye (fd 0) ---- */
@@ -147,6 +208,15 @@ int close(int fd) {
 static int kbd = -1;
 
 int kbd_getkey(uint32_t *key, uint8_t *mods) {
+    int t = terminal();
+    if (t >= 0) {                                 /* pencerede calisiyoruz: tuslar terminalden */
+        struct ipc_msg m, r;
+        msg_init(&m, CON_READ_KEY);
+        if (ipc_call(t, &m, &r) < 0 || r.arg[0] < 0) return -E_IO;
+        *key = (uint32_t)r.arg[0];
+        if (mods) *mods = (uint8_t)r.arg[1];
+        return 0;
+    }
     for (int attempt = 0; attempt < 50; attempt++) {
         if (kbd < 0) kbd = name_wait("klavye", 2000);
         if (kbd < 0) { sleep_ms(100); continue; }
@@ -164,6 +234,17 @@ int kbd_getkey(uint32_t *key, uint8_t *mods) {
         sleep_ms(50);
     }
     return -E_IO;
+}
+
+int console_intr(int port) {
+    struct ipc_msg m, r;
+    int t = terminal();
+    msg_init(&m, t >= 0 ? CON_INTR : KBD_INTR);
+    m.cap = port >= 0 ? port : IPC_NO_HANDLE;
+    if (t >= 0) return ipc_call(t, &m, &r);
+    if (kbd < 0) kbd = name_wait("klavye", 500);
+    if (kbd < 0) return -E_IO;
+    return ipc_call(kbd, &m, &r);
 }
 
 /* Basit satir okuma: yazilani ekranda gosterir, geri silme calisir. */
@@ -210,9 +291,9 @@ long read(int fd, void *buf, size_t n) {
         struct ipc_msg m;
         msg_init(&m, FS_READ);
         m.arg[0] = f->id; m.arg[1] = (int64_t)f->off; m.arg[2] = (int64_t)chunk;
-        long r = fs_call(&m);
+        long r = fs_call_vol(f->vol, &m);
         if (r < 0) return done ? (long)done : fail(r);
-        memcpy((uint8_t *)buf + done, fsbuf, (size_t)r);
+        memcpy((uint8_t *)buf + done, vols[f->vol].buf, (size_t)r);
         done += (size_t)r;
         f->off += (uint64_t)r;
         if ((size_t)r < chunk) break;            /* dosyanin sonu */
@@ -234,7 +315,10 @@ static int redirected_stdout(void) {
 long write(int fd, const void *buf, size_t n) {
     if (fd == 1 || fd == 2) {
         int r = fd == 1 ? redirected_stdout() : -1;
-        if (r < 0) return syscall3(SYS_WRITE, fd, (long)buf, (long)n);
+        if (r < 0) {
+            long w = terminal_write(buf, n);
+            return w >= 0 ? w : syscall3(SYS_WRITE, fd, (long)buf, (long)n);
+        }
         fd = r;
     }
     struct fdesc *f = fd_get(fd);
@@ -242,11 +326,11 @@ long write(int fd, const void *buf, size_t n) {
     size_t done = 0;
     while (done < n) {
         size_t chunk = n - done < FS_BUFFER_SIZE ? n - done : FS_BUFFER_SIZE;
-        memcpy(fsbuf, (const uint8_t *)buf + done, chunk);
+        memcpy(vols[f->vol].buf, (const uint8_t *)buf + done, chunk);
         struct ipc_msg m;
         msg_init(&m, FS_WRITE);
         m.arg[0] = f->id; m.arg[1] = (int64_t)f->off; m.arg[2] = (int64_t)chunk;
-        long r = fs_call(&m);
+        long r = fs_call_vol(f->vol, &m);
         if (r < 0) return done ? (long)done : fail(r);
         done += (size_t)r;
         f->off += (uint64_t)r;
@@ -276,18 +360,19 @@ int ftruncate(int fd, long size) {
     struct ipc_msg m;
     msg_init(&m, FS_TRUNCATE);
     m.arg[0] = f->id; m.arg[1] = size;
-    long r = fs_call(&m);
+    long r = fs_call_vol(f->vol, &m);
     return r < 0 ? (int)fail(r) : 0;
 }
 
 /* ---- Yol islemleri ---- */
 
 static int path_op(uint32_t type, const char *path) {
-    long e = put_path(path, 0);
+    int vol;
+    long e = put_path(path, 0, &vol);
     if (e < 0) return (int)fail(e);
     struct ipc_msg m;
     msg_init(&m, type);
-    long r = fs_call(&m);
+    long r = fs_call_vol(vol, &m);
     return r < 0 ? (int)fail(r) : 0;
 }
 
@@ -302,22 +387,28 @@ int rmdir(const char *path) {
 }
 
 int rename(const char *from, const char *to) {
-    long a = put_path(from, 0);
+    int va, vb;
+    long a = put_path(from, 0, &va);
     if (a < 0) return (int)fail(a);
-    long b = put_path(to, (size_t)a);
+    char abs[FS_PATH_MAX];
+    if (path_resolve(to, abs, sizeof abs) < 0) return (int)fail(-E_NAMETOOLONG);
+    const char *rest;
+    if (vol_of(abs, &rest) != va) return (int)fail(-E_XDEV);   /* baska diske tasima: kopyala + sil */
+    long b = put_path(to, (size_t)a, &vb);
     if (b < 0) return (int)fail(b);
     struct ipc_msg m;
     msg_init(&m, FS_RENAME);
-    long r = fs_call(&m);
+    long r = fs_call_vol(va, &m);
     return r < 0 ? (int)fail(r) : 0;
 }
 
 int stat(const char *path, struct stat *st) {
-    long e = put_path(path, 0);
+    int vol;
+    long e = put_path(path, 0, &vol);
     if (e < 0) return (int)fail(e);
     struct ipc_msg m;
     msg_init(&m, FS_STAT);
-    long r = fs_call(&m);
+    long r = fs_call_vol(vol, &m);
     if (r < 0) return (int)fail(r);
     st->st_size = (uint64_t)m.arg[1];
     st->st_mode = (m.arg[2] & FS_ATTR_DIR) ? S_IFDIR : S_IFREG;
@@ -331,7 +422,7 @@ int fstat(int fd, struct stat *st) {
     struct ipc_msg m;
     msg_init(&m, FS_FSTAT);
     m.arg[0] = f->id;
-    long r = fs_call(&m);
+    long r = fs_call_vol(f->vol, &m);
     if (r < 0) return (int)fail(r);
     st->st_size = (uint64_t)m.arg[1];
     st->st_mode = (m.arg[2] & FS_ATTR_DIR) ? S_IFDIR : S_IFREG;
@@ -340,16 +431,34 @@ int fstat(int fd, struct stat *st) {
 }
 
 int sync(void) {
-    struct ipc_msg m;
-    msg_init(&m, FS_SYNC);
-    long r = fs_call(&m);
+    long r = 0;
+    for (int v = 0; v < MAX_VOL; v++) {
+        if (v && vols[v].fs < 0) continue;       /* hic kullanilmamis ek disk */
+        struct ipc_msg m;
+        msg_init(&m, FS_SYNC);
+        long e = fs_call_vol(v, &m);
+        if (e < 0 && r == 0) r = e;
+    }
     return r < 0 ? (int)fail(r) : 0;
 }
 
-int fs_usage(struct fs_usage *u) {
+int fs_usage(struct fs_usage *u) { return fs_usage_at("/", u); }
+
+int fs_volume_of(const char *path) {
+    char abs[FS_PATH_MAX];
+    if (path_resolve(path, abs, sizeof abs) < 0) return 0;
+    const char *rest;
+    return vol_of(abs, &rest);
+}
+
+int fs_usage_at(const char *path, struct fs_usage *u) {
+    char abs[FS_PATH_MAX];
+    if (path_resolve(path, abs, sizeof abs) < 0) return (int)fail(-E_NAMETOOLONG);
+    const char *rest;
+    int vol = vol_of(abs, &rest);
     struct ipc_msg m;
     msg_init(&m, FS_STATFS);
-    long r = fs_call(&m);
+    long r = fs_call_vol(vol, &m);
     if (r < 0) return (int)fail(r);
     u->cluster_size = (uint64_t)m.arg[0];
     u->total = (uint64_t)m.arg[1] * u->cluster_size;
@@ -384,6 +493,8 @@ char *getcwd(char *buf, size_t size) {
 
 struct dir_stream {
     int           fd;
+    bool          root;          /* kok klasor: sonuna ek diskler ("disk1"...) eklenir */
+    int           extra;         /* siradaki ek disk */
     uint64_t      next;          /* sunucudaki sira */
     int           count, pos;
     bool          end;
@@ -397,6 +508,9 @@ DIR *opendir(const char *path) {
     DIR *d = calloc(1, sizeof *d);
     if (!d) { close(fd); errno = E_NOMEM; return NULL; }
     d->fd = fd;
+    char abs[FS_PATH_MAX];
+    d->root = fds[fd].vol == 0 && path_resolve(path, abs, sizeof abs) == 0 && strcmp(abs, "/") == 0;
+    d->extra = 1;
     return d;
 }
 
@@ -407,14 +521,26 @@ struct dirent *readdir(DIR *d) {
         msg_init(&m, FS_READDIR);
         m.arg[0] = fds[d->fd].id;
         m.arg[1] = (int64_t)d->next;
-        long r = fs_call(&m);
+        long r = fs_call_vol(fds[d->fd].vol, &m);
         if (r < 0) { fail(r); return NULL; }
         int max = (int)(sizeof d->ents / sizeof d->ents[0]);
         d->count = r < max ? (int)r : max;
-        memcpy(d->ents, fsbuf, (size_t)d->count * sizeof d->ents[0]);
+        memcpy(d->ents, vols[fds[d->fd].vol].buf, (size_t)d->count * sizeof d->ents[0]);
         d->next += (uint64_t)d->count;
         d->pos = 0;
-        if (d->count == 0) { d->end = true; return NULL; }
+        if (d->count == 0) {
+            d->end = true;
+            /* Kokte ek diskleri klasor gibi goster */
+            while (d->root && d->extra < MAX_VOL) {
+                int v = d->extra++;
+                if (!vol_present(v)) continue;
+                memset(&d->cur, 0, sizeof d->cur);
+                snprintf(d->cur.d_name, sizeof d->cur.d_name, "disk%d", v);
+                d->cur.d_type = DT_DIR;
+                return &d->cur;
+            }
+            return NULL;
+        }
     }
     struct fs_dirent *e = &d->ents[d->pos++];
     strncpy_safe(d->cur.d_name, e->name, sizeof d->cur.d_name);
@@ -436,6 +562,9 @@ const char *strerror(int e) {
     switch (e) {
     case 0:              return "başarılı";
     case E_PERM:         return "izin yok";
+    case E_SRCH:         return "böyle bir süreç yok";
+    case E_INTR:         return "kesildi";
+    case E_XDEV:         return "farklı diskler arasında taşınamaz";
     case E_NOENT:        return "böyle bir dosya ya da klasör yok";
     case E_IO:           return "disk hatası";
     case E_NOEXEC:       return "çalıştırılabilir bir program değil";

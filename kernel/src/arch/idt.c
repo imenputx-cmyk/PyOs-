@@ -76,8 +76,27 @@ void isr_after_switch(void) {
     sched_after_switch();
 }
 
+static struct regs *dispatch(struct regs *r);
+
 /* interrupts.asm her kesmede buraya gelir. */
 struct regs *isr_dispatch(struct regs *r) {
+    /* Durdurulan surec (Ctrl+C) yeni sistem cagrisi yapamaz: hemen kapat. */
+    if (r->vector == VEC_SYSCALL && thread_killed()) {
+        interrupts_disable();
+        return sched_exit_current(r);
+    }
+    r = dispatch(r);
+    /* Kullanici moduna donecek gorevin sureci durdurulduysa donmesin: kapat.
+     * Bu kesmede zaten gorev degistiyse (prev dolu) ikinci kez degistiremeyiz:
+     * prev'in kaydi kaybolur. O zaman gorev bir sonraki kesmede (en gec 1 ms) kapanir. */
+    if ((r->cs & 3) && !this_cpu()->prev && thread_killed()) {
+        interrupts_disable();
+        r = sched_exit_current(r);
+    }
+    return r;
+}
+
+static struct regs *dispatch(struct regs *r) {
     uint64_t v = r->vector;
 
     /* Once "kesmeyi aldim" (EOI) de: isleyici gorev degistirse bile denetleyici takilmasin. */

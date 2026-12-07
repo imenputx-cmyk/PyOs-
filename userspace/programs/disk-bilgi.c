@@ -1,29 +1,35 @@
-/* disk-bilgi - Disk surucusuyle konusur: disk bilgisi, bolum tablosu ve okuma hizi. */
+/* disk-bilgi - Disk surucusuyle konusur: disk bilgisi, bolum tablosu ve okuma hizi.
+ * Kullanim: disk-bilgi [disk numarasi]   (varsayilan 0: disk0) */
 #include <pyos.h>
 #include <pyos/block.h>
 
-static int disk;
+static int disk, disk_no;
 static uint8_t *buf;
 
 static long blk(uint32_t type, uint64_t lba, uint64_t count, uint64_t off) {
     struct ipc_msg m, r;
     msg_init(&m, type);
     m.arg[0] = (int64_t)lba; m.arg[1] = (int64_t)count; m.arg[2] = (int64_t)off;
+    m.arg[BLK_ARG_DISK] = disk_no;
     int err = ipc_call(disk, &m, &r);
     return err ? err : r.arg[0];
 }
 
-int main(void) {
-    disk = name_wait("disk0", 2000);
-    if (disk < 0) { printf("disk-bilgi: disk0 bulunamadı (%d)\n", disk); return 1; }
+int main(int argc, char **argv) {
+    if (argc > 1 && argv[1][0] >= '0' && argv[1][0] <= '9') disk_no = argv[1][0] - '0';
+    char name[8];
+    snprintf(name, sizeof name, "disk%d", disk_no);
+    disk = name_wait(name, 2000);
+    if (disk < 0) { printf("disk-bilgi: %s bulunamadı (%d)\n", name, disk); return 1; }
 
     struct ipc_msg m, r;
     msg_init(&m, BLK_INFO);
+    m.arg[BLK_ARG_DISK] = disk_no;
     if (ipc_call(disk, &m, &r) < 0 || r.arg[0] < 0) { printf("disk-bilgi: bilgi alınamadı\n"); return 1; }
     char model[48];
     memcpy(model, r.data, r.length < 47 ? r.length : 47);
     model[r.length < 47 ? r.length : 47] = '\0';
-    printf("Disk: %s, %ld sektör x %ld bayt = %ld MiB\n", model, (long)r.arg[0], (long)r.arg[1],
+    printf("%s: %s, %ld sektör x %ld bayt = %ld MiB\n", name, model, (long)r.arg[0], (long)r.arg[1],
            (long)(r.arg[0] * r.arg[1] / (1024 * 1024)));
 
     /* Paylasilan tampon: surucu okudugunu buraya yazacak */
@@ -32,6 +38,7 @@ int main(void) {
     if (h < 0 || (long)buf < 0) { printf("disk-bilgi: tampon oluşturulamadı\n"); return 1; }
     msg_init(&m, BLK_ATTACH);
     m.cap = h;
+    m.arg[BLK_ARG_DISK] = disk_no;
     if (ipc_call(disk, &m, &r) < 0 || r.arg[0] < 0) { printf("disk-bilgi: tampon verilemedi\n"); return 1; }
 
     long e = blk(BLK_READ, 0, 1, 0);

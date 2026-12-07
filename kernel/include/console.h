@@ -24,3 +24,6 @@ void     console_clear(void);
 void     console_set_color(uint32_t fg);
 uint32_t console_get_color(void);
 void     console_set_cursor_visible(bool visible);
+void     console_set_suspended(bool suspended);   /* ekran baskasinda: cizme */
+void     console_redraw(void);                    /* tum hucreleri yeniden ciz */
+void     screen_restore(void);                    /* main.c: cerceve + konsolu yeniden ciz */

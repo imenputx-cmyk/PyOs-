@@ -45,8 +45,22 @@
 #define SYS_PROC_ALIVE   33   /* (surec numarasi) -> 1 calisiyor, 0 bitti   */
 #define SYS_TIME         34   /* -> Unix zamani (saniye, UTC)               */
 
+/* ---- 6. asama: masaustu ---- */
+#define SYS_TIMER        35   /* (tutamak, ms, tekrar_ms): ms sonra porta IPC_TYPE_TIMER (0 = iptal) */
+#define SYS_FB_INFO      36   /* (struct fb_info*) ekran boyutu             */
+#define SYS_FB_MAP       37   /* -> ekran belleginin adresi (sadece izinli surec; konsol cizmeyi birakir) */
+
+/* ---- Eksikler ---- */
+#define SYS_KILL         38   /* (surec numarasi): alt sureci (ya da kendini) durdur; cikis kodu 130 */
+#define SYS_FB_MODE      39   /* (gen., yuk.): ekran cozunurlugunu degistir (sadece ekrani tutan surec);
+                                 sonra SYS_FB_INFO + SYS_FB_MAP ile yeni ekran bellegi alinir */
+
+#define EXIT_KILLED      130  /* durdurulan surecin cikis kodu (Ctrl+C) */
+
 #define MEM_CONTIGUOUS   1    /* fiziksel olarak art arda sayfalar (DMA icin) */
 #define SPAWN_ARGS_MAX   2048 /* arguman + ortam blogunun en buyuk boyutu */
+
+struct fb_info { uint32_t width, height, pitch, bpp; };   /* pitch: satir basina bayt */
 
 /* SYS_SPAWN_ELF istegi. args: "ad\0arg1\0...\0" [+ "\0" + "AD=DEGER\0..."] */
 struct spawn_req {
@@ -58,6 +72,8 @@ struct spawn_req {
 /* Hata kodlari (POSIX'teki errno degerleriyle ayni) */
 #define E_PERM     1       /* izin yok */
 #define E_NOENT    2       /* boyle bir sey yok */
+#define E_SRCH     3       /* boyle bir surec yok */
+#define E_INTR     4       /* bekleme yarida kesildi (surec durduruluyor) */
 #define E_BADF     9       /* gecersiz tutamak / dosya numarasi */
 #define E_AGAIN   11       /* simdi olmaz, sonra tekrar dene */
 #define E_NOMEM   12       /* bellek yetmedi */
@@ -69,6 +85,7 @@ struct spawn_req {
 #define E_NOSYS   38       /* boyle bir cagri yok */
 #define E_IO       5       /* giris/cikis (donanim) hatasi */
 #define E_NOEXEC   8       /* calistirilabilir dosya degil */
+#define E_XDEV    18       /* farkli diskler arasinda */
 #define E_NOTDIR  20       /* klasor degil */
 #define E_ISDIR   21       /* bu bir klasor */
 #define E_NOSPC   28       /* diskte yer kalmadi */

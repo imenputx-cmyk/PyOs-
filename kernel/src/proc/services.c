@@ -10,6 +10,10 @@
 
 struct service {
     const char        *program;
+    const char        *name;           /* surec adi (bos: program adi) */
+    const char        *args;           /* "ad\0arg1\0..." (NULL: arguman yok) */
+    size_t             args_len;
+    bool               optional;       /* gerekmiyorsa (orn. ikinci disk yok) sessizce biter */
     const char        *description;
     struct spawn_opts  opts;
     bool               restart;        /* cokerse yeniden baslat */
@@ -23,11 +27,15 @@ struct service {
 
 static struct service services[] = {
     { .program = "isimler", .description = "isim sunucusu",   .opts = { .name_server = true } },
-    { .program = "klavye",  .description = "klavye sürücüsü",
-      .opts = { .io_base = 0x60, .io_count = 5, .irq_mask = 1u << 1 }, .restart = true },
+    { .program = "klavye",  .description = "klavye ve fare sürücüsü",
+      .opts = { .io_base = 0x60, .io_count = 5, .irq_mask = (1u << 1) | (1u << 12) }, .restart = true },
     { .program = "ahci",    .description = "SATA disk sürücüsü", .opts = { .dma = true }, .restart = true,
       .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_SATA, .pci_progif = PCI_PROGIF_AHCI },
     { .program = "dosya",   .description = "dosya sistemi (FAT32)", .restart = true },
+    /* Ek diskler: her biri icin ayri dosya sunucusu (/disk1, /disk2, /disk3). Disk yoksa biter. */
+#define EXTRA_DISK(n) { .program = "dosya", .name = "dosya" #n, .description = "disk" #n " dosya sistemi", \
+      .args = "dosya" #n "\0disk" #n, .args_len = sizeof("dosya" #n "\0disk" #n), .restart = true, .optional = true }
+    EXTRA_DISK(1), EXTRA_DISK(2), EXTRA_DISK(3),
 };
 #define SERVICE_COUNT (sizeof services / sizeof services[0])
 
@@ -40,7 +48,7 @@ static bool start(struct service *s) {
     const struct module *m = module_find(s->program);
     if (!m) { klog(LOG_ERROR, "Servis programı bulunamadı: %s", s->program); return false; }
     const char *err;
-    struct process *p = process_spawn(m->name, m->data, m->size, &s->opts, NULL, 0, &err);
+    struct process *p = process_spawn(s->name ? s->name : m->name, m->data, m->size, &s->opts, s->args, s->args_len, &err);
     if (!p) { klog(LOG_ERROR, "%s başlatılamadı: %s", s->program, err); return false; }
     s->pid = p->pid;
     s->started_at = timer_ticks();
@@ -58,7 +66,7 @@ static void supervisor(void *arg) {
             int code = -1;
             process_exit_status(s->pid, &code);
             if (code == 0) {                       /* kendi istegiyle, hatasiz bitti */
-                klog(LOG_INFO, "%s (%s) görevini bitirdi", s->program, s->description);
+                if (!s->optional) klog(LOG_INFO, "%s (%s) görevini bitirdi", s->program, s->description);
                 s->pid = 0;
                 continue;
             }
@@ -84,7 +92,7 @@ static void supervisor(void *arg) {
 
 void services_start(void) {
     for (size_t i = 0; i < SERVICE_COUNT; i++) {
-        if (start(&services[i]))
+        if (start(&services[i]) && !services[i].optional)   /* ek diskler kendi mesajini yazar */
             klog(LOG_OK, "%s başladı: %s (süreç %lu)", services[i].description, services[i].program, services[i].pid);
     }
     thread_create_kernel("gözetmen", supervisor, NULL);
@@ -93,6 +101,6 @@ void services_start(void) {
 size_t services_snapshot(struct service_info *out, size_t max) {
     size_t n = 0;
     for (size_t i = 0; i < SERVICE_COUNT && n < max; i++, n++)
-        out[n] = (struct service_info){ services[i].program, services[i].pid, services[i].restarts };
+        out[n] = (struct service_info){ services[i].name ? services[i].name : services[i].program, services[i].pid, services[i].restarts };
     return n;
 }

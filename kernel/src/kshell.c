@@ -175,6 +175,27 @@ static void cmd_shell(int argc, char **argv) {
     console_set_color(CONSOLE_TEXT);
 }
 
+/* masaüstü: pencere sunucusunu baslatir (ekrani o alir) ve bitmesini bekler.
+ * Oturum kapatilinca ya da cokerse cekirdek konsolu ekrani geri cizer. */
+static int start_desktop(void) {
+    const struct module *m = module_find("pencere");
+    if (!m) { klog(LOG_ERROR, "'pencere' programı bulunamadı"); return -2; }
+    const char *err = NULL;
+    static const char env[] = "pencere\0\0PWD=/\0";
+    struct spawn_opts opts = { .fb = true };
+    struct process *p = process_spawn(m->name, m->data, m->size, &opts, env, sizeof env, &err);
+    if (!p) { klog(LOG_ERROR, "masaüstü başlatılamadı: %s", err); return -2; }
+    int code = process_wait(p->pid);
+    console_set_color(CONSOLE_MUTED);
+    if (code == -1) kprintf("Masaüstü çöktü. ");
+    else kprintf("Masaüstü oturumu kapatıldı. ");
+    kprintf("Geri dönmek için: masaüstü\n");
+    console_set_color(CONSOLE_TEXT);
+    return code;
+}
+
+static void cmd_desktop(int argc, char **argv) { (void)argc; (void)argv; start_desktop(); }
+
 /* test-görev: cekirdek sayisinin iki kati hesaplama gorevi baslatir. Her gorev
  * hangi cekirdeklerde calistigini kaydeder: zamanlayici onlari dagitip tasir. */
 static volatile int tasks_left;
@@ -244,6 +265,18 @@ static void cmd_processes(int argc, char **argv) {
     for (size_t i = n; i-- > 0; ) kprintf("  %-6lu %-8d %s\n", info[i].pid, info[i].handles, info[i].name);
 }
 
+static void cmd_kill(int argc, char **argv) {
+    if (argc < 2) { kprintf("Kullanım: durdur <süreç numarası>\n"); return; }
+    uint64_t pid = 0;
+    for (const char *c = argv[1]; *c; c++) {
+        if (*c < '0' || *c > '9') { kprintf("Geçersiz numara: %s\n", argv[1]); return; }
+        pid = pid * 10 + (uint64_t)(*c - '0');
+    }
+    int err = process_kill(NULL, pid);
+    if (err == -E_SRCH) kprintf("%lu numaralı süreç yok.\n", pid);
+    else kprintf("%lu numaralı süreç durduruldu.\n", pid);
+}
+
 static int kbd = -1;   /* klavye servisine gonderme tutamagi */
 
 static void cmd_crash_driver(int argc, char **argv) {
@@ -311,10 +344,12 @@ static const struct command commands[] = {
     { "görevler",        "Çalışan görevler",                            cmd_threads },
     { "programlar",      "Çalıştırılabilir kullanıcı programları",      cmd_programs },
     { "süreçler",        "Çalışan kullanıcı süreçleri",                 cmd_processes },
+    { "durdur",          "Bir süreci durdurur: durdur <numara>",       cmd_kill },
     { "pci",             "PCI aygıtları",                               cmd_pci },
     { "servisler",       "Sürücüler, servisler ve isim kayıtları",      cmd_services },
     { "çalıştır",        "Program çalıştırır: çalıştır <ad> [ad...]",   cmd_run },
     { "kabuk",           "Kullanıcı kabuğunu (diskteki programlar) açar", cmd_shell },
+    { "masaüstü",        "Pencereli masaüstünü açar",                   cmd_desktop },
     { "temizle",         "Ekranı temizler (Ctrl+L)",                    cmd_clear },
     { "test-görev",      "Görevleri tüm çekirdeklere dağıtır",          cmd_tasktest },
     { "test-bellek",     "kmalloc/kfree testi",                         cmd_memtest },
@@ -461,6 +496,7 @@ void kshell_main(void *arg) {
     if (fs >= 0) {
         ipc_close(&kernel_handles, fs);
         kprintf("\n");
+        start_desktop();
         cmd_shell(0, NULL);
     } else {
         console_set_color(CONSOLE_MUTED);

@@ -30,5 +30,6 @@ struct ipc_msg {
 
 /* Cekirdegin gonderdigi ozel mesajlar */
 #define IPC_TYPE_IRQ  0xFFFF0001u /* donanim kesmesi geldi: arg[0] = IRQ numarasi */
+#define IPC_TYPE_TIMER 0xFFFF0002u /* zamanlayici doldu: arg[0] = kac kez (okunmadan birikenler) */
 
 /* Cevap mesajlarinda arg[0] genellikle sonuc / hata kodudur. */

@@ -8,6 +8,7 @@
 #include <panic.h>
 #include <pyos/syscalls.h>
 #include <memobj.h>
+#include <timer.h>
 
 #define PORT_QUEUE_MAX 64
 
@@ -26,6 +27,8 @@ struct port {
     bool             dead;           /* sahibi (alma hakki) kapandi */
     bool             irq_bound;
     uint32_t         irq_pending;    /* bekleyen kesmeler (bit = IRQ numarasi) */
+    int              timer_slot;     /* kurulu zamanlayici yuvasi + 1 (0 = yok) */
+    uint32_t         timer_pending;  /* dolup henuz okunmamis zamanlayici sayisi */
     struct msg_node *head, *tail;
     uint32_t         count;
     struct waitq     receivers, senders;
@@ -234,6 +237,7 @@ int ipc_send(struct handle_table *ht, int h, struct ipc_msg *msg, int flags, uin
     spin_lock(&p->lock);
     while (!p->dead && p->count >= PORT_QUEUE_MAX) {      /* kuyruk dolu: yer acilmasini bekle */
         if (flags & IPC_NONBLOCK) { err = -E_AGAIN; break; }
+        if (thread_killed()) { err = -E_INTR; break; }
         waitq_sleep(&p->senders, &p->lock);
     }
     if (!err && p->dead) err = -E_PIPE;
@@ -277,6 +281,14 @@ int ipc_recv(struct handle_table *ht, int h, struct ipc_msg *out, int flags) {
             out->cap = out->reply = IPC_NO_HANDLE;
             break;
         }
+        if (p->timer_pending) {                         /* zamanlayici doldu */
+            memset(out, 0, sizeof *out);
+            out->type = IPC_TYPE_TIMER;
+            out->arg[0] = p->timer_pending;
+            out->cap = out->reply = IPC_NO_HANDLE;
+            p->timer_pending = 0;
+            break;
+        }
         if (p->head) {
             n = p->head;
             p->head = n->next;
@@ -285,10 +297,11 @@ int ipc_recv(struct handle_table *ht, int h, struct ipc_msg *out, int flags) {
             waitq_wake_one(&p->senders);
             break;
         }
-        if (p->dead || (__atomic_load_n(&p->send_rights, __ATOMIC_ACQUIRE) == 0 && !p->irq_bound)) {
+        if (p->dead || (__atomic_load_n(&p->send_rights, __ATOMIC_ACQUIRE) == 0 && !p->irq_bound && !p->timer_slot)) {
             err = -E_PIPE; break;                        /* hic mesaj gelmeyecek */
         }
         if (flags & IPC_NONBLOCK) { err = -E_AGAIN; break; }
+        if (thread_killed()) { err = -E_INTR; break; }
         waitq_sleep(&p->receivers, &p->lock);
     }
     spin_unlock(&p->lock);
@@ -432,3 +445,85 @@ int ipc_msi_bind(struct handle_table *ht, int slot, int h) {
 }
 
 uint64_t ipc_irq_count(uint8_t irq) { return irq < IRQ_SLOTS ? irq_counts[irq] : 0; }
+
+/* ---- Zamanlayicilar -> port ----
+ * Bir surec kendi portuna "ms milisaniye sonra (ve sonra her period ms'de bir)
+ * haber ver" der. Sure dolunca porta IPC_TYPE_TIMER mesaji duser. Kesmeler gibi
+ * mesaj kuyruguna yer ayirmaz: portta bir sayac artar. Her portta en fazla bir
+ * zamanlayici olur; yeniden kurmak eskisini degistirir. */
+
+#define TIMER_SLOTS 128
+
+struct ktimer { struct port *port; uint64_t deadline, period; };
+static struct ktimer timers[TIMER_SLOTS];
+static spinlock_t    timer_lock = SPINLOCK_INIT;
+static uint64_t      timer_next = UINT64_MAX;       /* en yakin bitis (hizli kontrol) */
+
+static void timer_recompute(void) {
+    timer_next = UINT64_MAX;
+    for (int i = 0; i < TIMER_SLOTS; i++)
+        if (timers[i].port && timers[i].deadline < timer_next) timer_next = timers[i].deadline;
+}
+
+/* Zamanlayici kesmesinden (0. cekirdek, her ms) cagrilir. */
+void ipc_timer_tick(uint64_t now) {
+    if (__atomic_load_n(&timer_next, __ATOMIC_RELAXED) > now) return;
+    spin_lock(&timer_lock);
+    for (int i = 0; i < TIMER_SLOTS; i++) {
+        struct ktimer *t = &timers[i];
+        if (!t->port || t->deadline > now) continue;
+        struct port *p = t->port;
+        spin_lock(&p->lock);
+        if (!p->dead) { p->timer_pending++; waitq_wake_one(&p->receivers); }
+        spin_unlock(&p->lock);
+        if (t->period && !p->dead) t->deadline = now + t->period;
+        else t->deadline = UINT64_MAX;           /* bitti: yuva ipc_timer_set'te bosaltilir */
+    }
+    timer_recompute();
+    spin_unlock(&timer_lock);
+}
+
+/* Bitmis tek seferlik ve olu portlarin yuvalarini bosalt (kesme icinde
+ * kfree yapmamak icin bu is burada, normal baglamda yapilir). */
+static void timer_collect(struct port **drop, int *ndrop) {
+    for (int i = 0; i < TIMER_SLOTS; i++) {
+        struct ktimer *t = &timers[i];
+        if (t->port && (t->deadline == UINT64_MAX || t->port->dead)) {
+            t->port->timer_slot = 0;
+            drop[(*ndrop)++] = t->port;
+            t->port = NULL;
+        }
+    }
+}
+
+int ipc_timer_set(struct handle_table *ht, int h, uint64_t ms, uint64_t period) {
+    struct port *p = table_get(ht, h, RIGHT_RECV, NULL);
+    if (!p) return -E_BADF;
+    struct port *drop[TIMER_SLOTS + 1];
+    int ndrop = 0, err = 0;
+
+    uint64_t f = irq_save();
+    spin_lock(&timer_lock);
+    timer_collect(drop, &ndrop);
+    int slot = p->timer_slot - 1;
+    if (ms == 0) {                               /* iptal */
+        if (slot >= 0) { timers[slot].port = NULL; p->timer_slot = 0; drop[ndrop++] = p; }
+    } else {
+        if (slot < 0) {
+            for (int i = 0; i < TIMER_SLOTS; i++) if (!timers[i].port) { slot = i; break; }
+            if (slot < 0) err = -E_NOMEM;
+            else { timers[slot].port = p; p->timer_slot = slot + 1; port_ref(p); }
+        }
+        if (!err) {
+            timers[slot].deadline = timer_ticks() + ms;
+            timers[slot].period = period;
+        }
+    }
+    timer_recompute();
+    spin_unlock(&timer_lock);
+    irq_restore(f);
+
+    for (int i = 0; i < ndrop; i++) port_unref(drop[i]);
+    port_unref(p);
+    return err;
+}

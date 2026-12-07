@@ -71,19 +71,31 @@ static volatile LIMINE_REQUESTS_END_MARKER;
 #define COL_BG    RGB(0x16, 0x18, 0x1d)
 #define COL_CARD  RGB(0x1f, 0x22, 0x29)
 
-static void draw_desktop(void) {
+static void draw_frame(void) {
     uint32_t w = fb_width(), h = fb_height();
     fb_fill_rect(0, 0, w, h, COL_BG);
 
     /* ust cubuk */
     fb_fill_round_rect(16, 14, 10, 10, 5, CONSOLE_ACCENT);
     fb_draw_text(36, 11, "PyOs ++", CONSOLE_TEXT, 1);
-    const char *right = "aşama 5 · disk ve dosyalar";
+    const char *right = "aşama 6 · masaüstü";
     fb_draw_text(w - 20 - fb_text_width(right, 1), 11, right, CONSOLE_MUTED, 1);
 
     /* konsol karti */
     fb_fill_round_rect(16, 40, w - 32, h - 56, 14, COL_CARD);
-    console_init(36, 58, w - 72, h - 92, COL_CARD);
+}
+
+static void draw_desktop(void) {
+    draw_frame();
+    console_init(36, 58, fb_width() - 72, fb_height() - 92, COL_CARD);
+}
+
+/* Pencere sunucusu ekrani biraktiginda (cikti ya da coktu) */
+void screen_restore(void) {
+    fb_restore_boot_mode();                /* konsol acilis cozunurlugunde cizer */
+    console_set_suspended(false);
+    draw_frame();
+    console_redraw();
 }
 
 static void require(const volatile void *response, const char *what) {
@@ -115,7 +127,7 @@ void kmain(void) {
     draw_desktop();
 
     console_set_color(CONSOLE_TEXT);
-    kprintf("PyOs ++ 0.5 başlıyor...\n\n");
+    kprintf("PyOs ++ 0.6 başlıyor...\n\n");
 
     /* 1) Bu cekirdegin kimligi (GS), GDT/TSS ve kesme tablosu */
     smp_init_bsp(smp_request.response->bsp_lapic_id);

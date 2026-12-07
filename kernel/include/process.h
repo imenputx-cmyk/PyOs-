@@ -23,6 +23,7 @@ struct spawn_opts {
     bool     name_server;           /* isim sunucusu mu (bootstrap alma hakki) */
     struct pci_device *pci;         /* yonettigi PCI aygiti (ayar alani, MMIO, MSI) */
     bool     dma;                   /* fiziksel adres ogrenebilir (DMA yapan suruculer) */
+    bool     fb;                    /* ekran bellegini alabilir (pencere sunucusu) */
 };
 
 /* Surecin adres alanina eslenmis bellek nesneleri ve aygit yazmaclari */
@@ -47,6 +48,9 @@ struct process {
     struct mapping     *maps;
     uint64_t            map_next;      /* bir sonraki esleme adresi */
     int                 exit_code;
+    uint64_t            parent;        /* baslatan surec (0: cekirdek) */
+    volatile bool       killed;        /* durduruldu: kullanici moduna donmeden kapanacak */
+    struct thread      *thread;        /* surecin gorevi */
     struct process     *next;
 };
 
@@ -63,6 +67,8 @@ bool            process_exit_status(uint64_t pid, int *code);
 int64_t process_map_mem(struct process *p, struct memobj *obj);         /* adres ya da -hata */
 int64_t process_map_mmio(struct process *p, uint64_t phys, uint64_t size);
 int     process_unmap(struct process *p, uint64_t va);
+int64_t process_map_fb(struct process *p);   /* ekrani surece ver; surec bitince konsola doner */
+int     process_fb_mode(struct process *p, uint64_t w, uint64_t h);   /* sadece ekrani tutan surec */
 
 struct process_info { uint64_t pid; char name[32]; int handles; };
 size_t          process_snapshot(struct process_info *out, size_t max);
@@ -72,6 +78,11 @@ void            process_thread_exited(struct process *p);   /* sched cagirir */
 struct process *process_current(void);
 /* Herhangi bir surec bitene kadar bekle (gozetmen kullanir). */
 void            process_wait_any_exit(uint64_t *seen_exits);
+
+/* Sureci durdur. caller: isteyen surec (NULL = cekirdek). Sadece kendini ya da
+ * kendi baslattigi (alt) surecleri durdurabilir; hedefin alt surecleri de durur. Bekliyorsa uyandirilir, kullanici
+ * moduna donerken kapatilir. */
+int             process_kill(struct process *caller, uint64_t pid);
 
 /* Kullanici programi bir istisnaya yol acti: sureci kapat, baska goreve gec. */
 struct regs    *process_fault(struct regs *r);

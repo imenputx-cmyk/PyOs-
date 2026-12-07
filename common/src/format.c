@@ -1,5 +1,5 @@
 /* format.c - printf tarzi bicimlendirme. Hem cekirdek hem kullanici programlari kullanir.
- * Desteklenen bicimler: %d %i %u %x %X %p %s %c %%
+ * Desteklenen bicimler: %d %i %u %x %X %p %s %c %%, kullanici programlarinda %f
  * Uzunluk: l, ll, z     Genislik/dolgu: %5d, %-10s, %08x     Hassasiyet: %.*s */
 #include <format.h>
 #include <stdint.h>
@@ -78,6 +78,38 @@ int vsnprintf(char *buf, size_t size, const char *fmt, va_list ap) {
             put_padded(&o, s, slen, width, left, ' ');
             break;
         }
+#ifdef __SSE2__
+        /* Kayan noktali sayi: sadece kullanici programlarinda (cekirdek SSE kullanmaz). */
+        case 'f': {
+            double v = va_arg(ap, double);
+            if (precision < 0) precision = 6;
+            if (precision > 15) precision = 15;
+            char fb[48]; size_t fl = 0;
+            if (v != v) { put_padded(&o, "nan", 3, width, left, ' '); break; }
+            bool neg = v < 0;
+            if (neg) v = -v;
+            if (v > 1e18) { put_padded(&o, neg ? "-inf" : "inf", neg ? 4 : 3, width, left, ' '); break; }
+            uint64_t scale = 1;
+            for (int i = 0; i < precision; i++) scale *= 10;
+            while (precision && v * (double)scale >= 1.8e19) { precision--; scale /= 10; }   /* 64 bite sigsin */
+            uint64_t total = (uint64_t)(v * (double)scale + 0.5);                          /* yuvarla */
+            uint64_t ip = total / scale, fp = total % scale;
+            if (neg) fb[fl++] = '-';
+            size_t start = fl;
+            do { fb[fl++] = '0' + ip % 10; ip /= 10; } while (ip);
+            for (size_t i = start, j = fl - 1; i < j; i++, j--) { char t = fb[i]; fb[i] = fb[j]; fb[j] = t; }
+            if (precision) {
+                fb[fl++] = '.';
+                for (int i = precision - 1; i >= 0; i--) { fb[fl + i] = '0' + fp % 10; fp /= 10; }
+                fl += precision;
+            }
+            if (pad == '0' && neg && !left) {          /* -0003.50: isaret dolgudan once */
+                put(&o, '-');
+                put_padded(&o, fb + 1, fl - 1, width - 1, left, pad);
+            } else put_padded(&o, fb, fl, width, left, pad);
+            break;
+        }
+#endif
         case 'c': tmp[0] = (char)va_arg(ap, int); put_padded(&o, tmp, 1, width, left, ' '); break;
         case '%': put(&o, '%'); break;
         case '\0': fmt--; break;

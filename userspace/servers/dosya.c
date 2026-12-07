@@ -10,7 +10,11 @@
  *    konan "uzun ad" (LFN) girdilerinde UTF-16 olarak saklanir.
  *
  * Disk ile "disk0" servisi (ahci surucusu) uzerinden konusuruz; programlar
- * bize pyos/fs.h'deki mesajlarla ulasir. */
+ * bize pyos/fs.h'deki mesajlarla ulasir.
+ *
+ * Birden fazla disk: her disk icin ayri bir dosya sunucusu calisir.
+ * "dosya" -> disk0 (kok klasor "/"), "dosya disk1" -> disk1, "dosya1" adiyla
+ * kaydolur; kutuphane "/disk1/..." yollarini ona gonderir. */
 #include <pyos.h>
 #include <pyos/block.h>
 #include <pyos/fs.h>
@@ -51,12 +55,14 @@ struct lfn_entry {
 /* ================= Disk erisimi ================= */
 
 static int      disk = -1;
+static int      disk_no;              /* kacinci disk (0: disk0) */
+static char     disk_name[8] = "disk0", my_name[16] = "dosya";
 static uint8_t *dbuf;                 /* surucuyle paylasilan 64 KiB */
 static int      dbuf_handle = -1;
 
 static int disk_connect(void) {
     if (disk >= 0) { handle_close(disk); disk = -1; }
-    disk = name_wait("disk0", 5000);
+    disk = name_wait(disk_name, 5000);
     if (disk < 0) return disk;
     if (dbuf_handle < 0) {
         dbuf_handle = mem_create(BLK_MAX_SECTORS * SECTOR, 0);
@@ -68,6 +74,7 @@ static int disk_connect(void) {
     struct ipc_msg m, r;
     msg_init(&m, BLK_ATTACH);
     m.cap = dbuf_handle;
+    m.arg[BLK_ARG_DISK] = disk_no;
     int err = ipc_call(disk, &m, &r);
     return err ? err : (int)r.arg[0];
 }
@@ -78,6 +85,7 @@ static int disk_io(uint32_t type, uint64_t lba, uint32_t count) {
         struct ipc_msg m, r;
         msg_init(&m, type);
         m.arg[0] = (int64_t)lba; m.arg[1] = count; m.arg[2] = 0;
+        m.arg[BLK_ARG_DISK] = disk_no;
         int err = ipc_call(disk, &m, &r);
         if (!err && r.arg[0] != -E_BADF) return r.arg[0] < 0 ? (int)r.arg[0] : 0;
         if (attempt == 0) {
@@ -767,7 +775,7 @@ static int file_truncate(struct ofile *f, uint64_t size) {
 
 /* ================= Istemciler ================= */
 
-#define MAX_CLIENTS 16
+#define MAX_CLIENTS 48              /* ayni anda dosya kullanan surec */
 static struct { uint64_t pid; int handle; uint8_t *va; } clients[MAX_CLIENTS];
 
 static uint8_t *client_buf(uint64_t pid) {
@@ -778,10 +786,16 @@ static uint8_t *client_buf(uint64_t pid) {
 static long attach(uint64_t pid, int h) {
     if (h < 0) return -E_BADF;
     if (mem_size(h) < FS_BUFFER_SIZE) { handle_close(h); return -E_INVAL; }
+    /* Biten sureclerin tamponlarini birak (paylasilan bellek ancak boylece geri doner) */
+    for (int i = 0; i < MAX_CLIENTS; i++)
+        if (clients[i].pid && clients[i].pid != pid && !proc_alive((long)clients[i].pid)) {
+            mem_unmap(clients[i].va);
+            handle_close(clients[i].handle);
+            clients[i].pid = 0;
+        }
     int slot = -1;
     for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (clients[i].pid == pid) slot = i;
     for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (!clients[i].pid) slot = i;
-    for (int i = 0; i < MAX_CLIENTS && slot < 0; i++) if (!proc_alive((long)clients[i].pid)) slot = i;
     if (slot < 0) { handle_close(h); return -E_MFILE; }
     if (clients[slot].pid) { mem_unmap(clients[slot].va); handle_close(clients[slot].handle); }
     clients[slot].pid = 0;
@@ -1026,14 +1040,30 @@ static int mount(void) {
     return 0;
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    /* "dosya disk2": ikinci (ucuncu...) disk. Surucu disk0'i en son kaydeder:
+     * disk0 gorundukten sonra diskN yoksa o disk takili degildir, sessizce cik. */
+    if (argc > 1 && strncmp(argv[1], "disk", 4) == 0 && argv[1][4] >= '1' && argv[1][4] <= '9' && !argv[1][5]) {
+        disk_no = argv[1][4] - '0';
+        snprintf(disk_name, sizeof disk_name, "disk%d", disk_no);
+        snprintf(my_name, sizeof my_name, "dosya%d", disk_no);
+        int d0 = name_wait("disk0", 5000);
+        if (d0 < 0) return 0;
+        handle_close(d0);
+        int dn = name_lookup(disk_name);
+        if (dn < 0) return 0;
+        handle_close(dn);
+    }
     int err = disk_connect();
-    if (err < 0) { printf("dosya: disk bulunamadı (%d)\n", err); return 0; }
-    if ((err = mount()) < 0) { printf("dosya: diskte FAT32 dosya sistemi bulunamadı (%d)\n", err); return 0; }
+    if (err < 0) { printf("%s: disk bulunamadı (%d)\n", my_name, err); return 0; }
+    if ((err = mount()) < 0) { printf("%s: %s üzerinde FAT32 dosya sistemi bulunamadı (%d)\n", my_name, disk_name, err); return 0; }
 
     int port = port_create();
-    if (port < 0 || name_register("dosya", port) < 0) { printf("dosya: kayıt başarısız\n"); return 1; }
-    printf("dosya: FAT32 \"%s\" bağlandı: %lu MiB, %lu MiB boş\n", volume_label,
+    if (port < 0 || name_register(my_name, port) < 0) { printf("%s: kayıt başarısız\n", my_name); return 1; }
+    if (disk_no) printf("%s: %s \"%s\" /%s klasörüne bağlandı: %lu MiB, %lu MiB boş\n", my_name, disk_name, volume_label, disk_name,
+                        (unsigned long)((uint64_t)total_clusters * cluster_bytes >> 20),
+                        (unsigned long)((uint64_t)free_count * cluster_bytes >> 20));
+    else printf("dosya: FAT32 \"%s\" bağlandı: %lu MiB, %lu MiB boş\n", volume_label,
            (unsigned long)((uint64_t)total_clusters * cluster_bytes >> 20),
            (unsigned long)((uint64_t)free_count * cluster_bytes >> 20));
 

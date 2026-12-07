@@ -252,12 +252,25 @@ static void target_path(const char *src, const char *dst, char *out, size_t n) {
     }
 }
 
+static int copy_file(const char *from, const char *to);
+
 static int cmd_mv(int argc, char **argv) {
     if (argc != 3) { printf("kullanım: mv <kaynak> <hedef>\n"); return 1; }
     char to[FS_PATH_MAX];
     target_path(argv[1], argv[2], to, sizeof to);
-    if (rename(argv[1], to) < 0) { err("mv", argv[1]); return 1; }
-    return 0;
+    if (rename(argv[1], to) == 0) return 0;
+    if (errno == E_XDEV) {                       /* baska diske: kopyala, sonra sil */
+        struct stat st;
+        if (stat(argv[1], &st) == 0 && S_ISDIR(st.st_mode)) {
+            printf(C_RED "mv: klasörler başka diske taşınamaz (önce cp ile kopyalayın)" C_RESET "\n");
+            return 1;
+        }
+        if (copy_file(argv[1], to) != 0) return 1;
+        if (unlink(argv[1]) < 0) { err("mv", argv[1]); return 1; }
+        return 0;
+    }
+    err("mv", argv[1]);
+    return 1;
 }
 
 static int copy_file(const char *from, const char *to) {
@@ -297,14 +310,19 @@ static int cmd_touch(int argc, char **argv) {
 
 static int cmd_df(int argc, char **argv) {
     (void)argc; (void)argv;
-    struct fs_usage u;
-    if (fs_usage(&u) < 0) { err("df", "/"); return 1; }
-    char total[24], used[24], freeb[24];
-    format_size(u.total, total, sizeof total);
-    format_size(u.total - u.free, used, sizeof used);
-    format_size(u.free, freeb, sizeof freeb);
-    out("Disk \"%s\" (FAT32): %s, %s kullanımda, %s boş (%%%lu dolu)\n", u.label, total, used, freeb,
-        (unsigned long)(u.total ? (u.total - u.free) * 100 / u.total : 0));
+    /* Kok disk ve takili ek diskler (/disk1, /disk2, /disk3) */
+    static const char *const mounts[] = { "/", "/disk1", "/disk2", "/disk3" };
+    for (int i = 0; i < 4; i++) {
+        struct fs_usage u;
+        if (i && fs_volume_of(mounts[i]) != i) continue;     /* bu disk takili degil */
+        if (fs_usage_at(mounts[i], &u) < 0) { if (!i) { err("df", "/"); return 1; } continue; }
+        char total[24], used[24], freeb[24];
+        format_size(u.total, total, sizeof total);
+        format_size(u.total - u.free, used, sizeof used);
+        format_size(u.free, freeb, sizeof freeb);
+        out("%-7s \"%s\" (FAT32): %s, %s kullanımda, %s boş (%%%lu dolu)\n", mounts[i], u.label, total, used, freeb,
+            (unsigned long)(u.total ? (u.total - u.free) * 100 / u.total : 0));
+    }
     return 0;
 }
 
@@ -374,50 +392,48 @@ static int run_program(int argc, char **argv, const char *redirect, bool append)
     if (strchr(argv[0], '/')) strncpy_safe(path, argv[0], sizeof path);
     else snprintf(path, sizeof path, "/bin/%s", argv[0]);
 
-    int fd = open(path, O_RDONLY);
-    if (fd < 0) {
-        if (errno == E_NOENT) printf(C_RED "%s: böyle bir komut ya da program yok" C_RESET " (yardım yazın)\n", argv[0]);
-        else err(argv[0], path);
-        return 127;
-    }
-    struct stat st;
-    if (fstat(fd, &st) < 0 || S_ISDIR(st.st_mode) || st.st_size == 0) { close(fd); printf("%s: program değil\n", argv[0]); return 126; }
-    uint8_t *elf = malloc(st.st_size);
-    long n = elf ? read(fd, elf, st.st_size) : -1;
-    close(fd);
-    if (n != (long)st.st_size) { free(elf); err(argv[0], "okunamadı"); return 126; }
-
-    /* Argumanlar ve ortam: "ad\0arg1\0...\0" + "\0" + "PWD=...\0STDOUT=...\0" */
-    char args[SPAWN_ARGS_MAX];
-    size_t len = 0;
-    for (int i = 0; i < argc; i++) {
-        size_t l = strlen(argv[i]) + 1;
-        if (len + l >= sizeof args - 600) break;
-        memcpy(args + len, argv[i], l);
-        len += l;
-    }
-    args[len++] = '\0';
-    char cwd[FS_PATH_MAX], env[FS_PATH_MAX + 16];
-    snprintf(env, sizeof env, "PWD=%s", getcwd(cwd, sizeof cwd));
-    if (len + strlen(env) + 1 < sizeof args) { memcpy(args + len, env, strlen(env) + 1); len += strlen(env) + 1; }
+    /* Ortam: calisma klasoru ve (varsa) ciktinin gidecegi dosya */
+    char cwd[FS_PATH_MAX], pwd[FS_PATH_MAX + 8], out[FS_PATH_MAX + 8];
+    snprintf(pwd, sizeof pwd, "PWD=%s", getcwd(cwd, sizeof cwd));
+    char *extra[3] = { pwd, NULL, NULL };
     if (redirect) {
         char abs[FS_PATH_MAX];
         path_resolve(redirect, abs, sizeof abs);
         int o = open(abs, O_WRONLY | O_CREAT | (append ? 0 : O_TRUNC));   /* once olustur / bosalt */
-        if (o < 0) { err("kabuk", redirect); free(elf); return 1; }
+        if (o < 0) { err("kabuk", redirect); return 1; }
         close(o);
-        snprintf(env, sizeof env, "STDOUT=%s", abs);
-        if (len + strlen(env) + 1 < sizeof args) { memcpy(args + len, env, strlen(env) + 1); len += strlen(env) + 1; }
+        snprintf(out, sizeof out, "STDOUT=%s", abs);
+        extra[1] = out;
     }
-
-    const char *base = strrchr(argv[0], '/');
-    base = base ? base + 1 : argv[0];
-    struct spawn_req req = { (uint64_t)base, strlen(base), (uint64_t)elf, st.st_size, (uint64_t)args, len };
-    long pid = spawn_elf(&req);
-    free(elf);
-    if (pid < 0) { printf(C_RED "%s: başlatılamadı (%s)" C_RESET "\n", argv[0], strerror((int)-pid)); return 126; }
+    argv[argc] = NULL;
+    long pid = spawn_program(path, argv, extra);
+    if (pid < 0) {
+        if (pid == -E_NOENT) printf(C_RED "%s: böyle bir komut ya da program yok" C_RESET " (yardım yazın)\n", argv[0]);
+        else if (pid == -E_NOEXEC || pid == -E_ISDIR) printf(C_RED "%s: program değil" C_RESET "\n", argv[0]);
+        else printf(C_RED "%s: başlatılamadı (%s)" C_RESET "\n", argv[0], strerror((int)-pid));
+        return pid == -E_NOENT ? 127 : 126;
+    }
+    /* Program bitene kadar bekle. Bu sirada Ctrl+C basilirsa konsol (terminal ya da
+     * klavye surucusu) bize haber verir; programi (ve baslattiklarini) durdururuz. */
+    int ip = port_create();
+    if (ip >= 0 && console_intr(ip) == 0 && timer_set(ip, 10, 20) == 0) {
+        while (proc_alive(pid)) {
+            struct ipc_msg m;
+            if (port_recv(ip, &m) < 0) break;
+            if (m.cap >= 0) handle_close(m.cap);
+            if (m.reply >= 0) handle_close(m.reply);
+            if (m.type == CONSOLE_INTR_EVENT && kill(pid) == 0) break;   /* wait_pid kapanmasini bekler */
+        }
+        timer_set(ip, 0, 0);
+        console_intr(-1);
+    }
+    if (ip >= 0) handle_close(ip);
     long code = wait_pid(pid);
-    if (code == -1) printf(C_RED "[%s çöktü]" C_RESET "\n", base);
+    if (code == EXIT_KILLED) printf(C_YELLOW "^C" C_RESET "\n");
+    else if (code == -1) {
+        const char *base = strrchr(path, '/');
+        printf(C_RED "[%s çöktü]" C_RESET "\n", base ? base + 1 : path);
+    }
     return (int)code;
 }
 
@@ -656,7 +672,11 @@ int main(void) {
         char cwd[FS_PATH_MAX], prompt[FS_PATH_MAX + 64], text[LINE_MAX * 4];
         getcwd(cwd, sizeof cwd);
         snprintf(prompt, sizeof prompt, C_GREEN "pyos" C_RESET ":" C_BLUE "%s" C_RESET " $ ", cwd);
-        if (!read_line(prompt, text, sizeof text)) { printf("kabuk: klavye yok\n"); return 1; }
+        if (!read_line(prompt, text, sizeof text)) {
+            if (getenv("KONSOL")) return 0;         /* terminal penceresi kapandi */
+            printf("kabuk: klavye yok\n");
+            return 1;
+        }
         int rc = execute(text);
         if (rc == -1000) break;
     }

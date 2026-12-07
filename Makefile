@@ -50,8 +50,9 @@ $(KERNEL): $(OBJS) kernel/linker.ld
 	$(LD) $(LDFLAGS) $(OBJS) -o $@
 
 # ---- Kullanici programlari (userspace/programs/*.c -> build/bin/<ad>) ----
+# Programlar SSE ve kayan noktali sayi kullanabilir: cekirdek gorev degisiminde bu yazmaclari saklar.
 USER_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-stack-protector \
-                -fno-pic -fno-pie -m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
+                -fno-pic -fno-pie -m64 -march=x86-64 -fno-math-errno \
                 -MMD -MP -Iuserspace/include -Icommon/include
 USER_LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T userspace/user.ld
 USER_LIB_OBJS := $(BUILD)/user/lib/crt0.o \
@@ -134,20 +135,50 @@ run-uefi: $(ISO) $(DISK)
 
 # Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
 # 1) Disksiz: cekirdek kabugu, surec ve surucu testleri
-# 2) Diskli (kalibin kopyasiyla): kabuk, dosya komutlari, diskten program ve dosya-test
+# 2) Diskli (kalibin kopyasiyla): masaustu acilir, terminalde komutlar calisir ve
+#    sonuclari dosyalara yazilir; oturum kapatilinca metin kabugunda dosyalar okunur.
+TEST_GUI := {tuş:ctrl-alt-t}{bekle:1500}cd belgeler\ncat şiir.txt > /t1.txt\necho deneme yazısı > ağaç/yeni.txt\n\
+say ağaç/yeni.txt > /t2.txt\nmkdir -p a/b/c\nrm -r a\nmerhaba bir iki > /t3.txt\ndosya-test > /t4.txt\n\
+{bekle}{bekle}{bekle}{bekle}{bekle}çıkış\n{bekle}{git:47,780}{tık}{git:100,723}{tık}{bekle:3000}\
+cat /t1.txt /t2.txt /t3.txt /t4.txt\n
+
+# Test 3: eksikler. Ctrl+C (masaustu ve metin), pano (editor -> terminal), ikinci disk, cozunurluk.
+TEST_FIX := {tuş:ctrl-alt-t}{bekle:1500}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}bekle -y 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}\
+echo gui-ctrlc-tamam > /t5.txt\nls /disk1 > /t6.txt\ncat /disk1/merhaba.txt > /t7.txt\ndf > /t8.txt\n\
+cp /disk1/merhaba.txt /kopya.txt\n{bekle}editor /t9.txt\n{bekle:2000}pano-tamam{tuş:ctrl-a}{tuş:ctrl-c}{tuş:ctrl-s}{bekle:500}{tuş:ctrl-q}{bekle:1000}\
+echo {tuş:ctrl-shift-v} > /t10.txt\n{bekle}ekran\n{bekle:1500}{yukarı}{yukarı}\n{bekle:1500}{tuş:esc}{bekle}çıkış\n{bekle}\
+{git:47,748}{tık}{git:100,695}{tık}{bekle:3000}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}echo metin-ctrlc-tamam\n\
+cat /t5.txt /t6.txt /t7.txt /t8.txt /t10.txt /ekran.txt /kopya.txt\n
+
 test: $(ISO) $(DISK)
-	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap ipc-test\n{bekle}{bekle}{bekle}test-sürücü\n{bekle}servisler\n" > $(BUILD)/test.log; \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap ipc-test fpu-test fpu-test fpu-test\n{bekle}{bekle}{bekle}test-sürücü\n{bekle}servisler\n" > $(BUILD)/test.log; \
 	grep -q "Disk bulunamadı" $(BUILD)/test.log && grep -q "Yığın testi geçti" $(BUILD)/test.log && grep -q "hoşça kal" $(BUILD)/test.log \
 	    && grep -q "asal bulundu" $(BUILD)/test.log && grep -q "test bitti" $(BUILD)/test.log \
+	    && [ "$$(grep -c 'fpu-test.*TAMAM' $(BUILD)/test.log)" = 3 ] \
 	    && grep -q "yeniden çalışıyor" $(BUILD)/test.log && grep -q "yeniden başlatma: 1" $(BUILD)/test.log \
 	    && echo "TEST 1 BASARILI ($(BUILD)/test.png)" || (echo "TEST 1 BASARISIZ ($(BUILD)/test.log)"; exit 1)
 	cp $(DISK) $(BUILD)/test-disk.img
-	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-disk.png --disk $(BUILD)/test-disk.img --smp 4 --settle 5 \
-	    --type "cd belgeler\ncat şiir.txt\necho deneme yazısı > ağaç/yeni.txt\nsay ağaç/yeni.txt\nmkdir -p a/b/c\nrm -r a\nmerhaba bir iki\ndosya-test\n{bekle}{bekle}{bekle}{bekle}çıkış\n" > $(BUILD)/test-disk.log; \
-	grep -q "QEMU HARDDISK" $(BUILD)/test-disk.log && grep -q "ışığa uzanır" $(BUILD)/test-disk.log \
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-disk.png --disk $(BUILD)/test-disk.img --smp 4 --settle 3 \
+	    --wait "masaüstü hazır" --type "$(TEST_GUI)" > $(BUILD)/test-disk.log; \
+	grep -q "QEMU HARDDISK" $(BUILD)/test-disk.log && grep -q "oturum kapatıldı" $(BUILD)/test-disk.log \
+	    && grep -q "ışığa uzanır" $(BUILD)/test-disk.log \
 	    && grep -q "1 satır       2 kelime" $(BUILD)/test-disk.log && grep -q "\[bir\] \[iki\]" $(BUILD)/test-disk.log \
-	    && grep -q "dosya-test: 34/34" $(BUILD)/test-disk.log && grep -q "Çekirdek kabuğuna dönüldü" $(BUILD)/test-disk.log \
-	    && ! grep -q "rm:\|mkdir:\|say:\|çöktü" $(BUILD)/test-disk.log \
+	    && grep -q "dosya-test: 34/34" $(BUILD)/test-disk.log && ! grep -q "çöktü" $(BUILD)/test-disk.log \
 	    && dd if=$(BUILD)/test-disk.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
 	    && echo "TEST 2 BASARILI ($(BUILD)/test-disk.png)" || (echo "TEST 2 BASARISIZ ($(BUILD)/test-disk.log)"; exit 1)
+	cp $(DISK) $(BUILD)/test-disk.img
+	mkdir -p $(BUILD)/disk2 && echo "yedek diskten merhaba" > $(BUILD)/disk2/merhaba.txt
+	LABEL=YEDEK python3 tools/mkdisk.py $(BUILD)/test-disk2.img $(DISK_SIZE) $(BUILD)/disk2
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-fix.png --disk $(BUILD)/test-disk.img --disk2 $(BUILD)/test-disk2.img \
+	    --smp 4 --settle 3 --wait "masaüstü hazır" --type "$(TEST_FIX)" > $(BUILD)/test-fix.log; \
+	grep -q '"YEDEK" /disk1 klasörüne bağlandı' $(BUILD)/test-fix.log && [ "$$(grep -c '\^C' $(BUILD)/test-fix.log)" -ge 1 ] \
+	    && grep -q "^gui-ctrlc-tamam" $(BUILD)/test-fix.log && grep -q "^metin-ctrlc-tamam" $(BUILD)/test-fix.log \
+	    && grep -q "^yedek diskten merhaba" $(BUILD)/test-fix.log && grep -q "^pano-tamam" $(BUILD)/test-fix.log \
+	    && grep -q "^1024x768" $(BUILD)/test-fix.log && grep -q "çözünürlük 1024x768" $(BUILD)/test-fix.log \
+	    && ! grep -q "çöktü" $(BUILD)/test-fix.log \
+	    && dd if=$(BUILD)/test-disk.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && dd if=$(BUILD)/test-disk2.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && echo "TEST 3 BASARILI ($(BUILD)/test-fix.png)" || (echo "TEST 3 BASARISIZ ($(BUILD)/test-fix.log)"; exit 1)

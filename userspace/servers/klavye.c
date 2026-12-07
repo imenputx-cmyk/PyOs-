@@ -1,11 +1,16 @@
-/* klavye - PS/2 klavye surucusu (Turkce Q). Kullanici alaninda calisir!
+/* klavye - PS/2 klavye (Turkce Q) ve fare surucusu. Kullanici alaninda calisir!
  *
  * Mikrocekirdegin fikri: surucu siradan bir programdir.
  *  - Cekirdek bu programa sadece klavye portlarina (0x60-0x64) erisim izni verir.
  *  - Klavye kesmesi (IRQ 1) bu programin portuna mesaj olarak gelir.
  *  - Surucu cokerse sadece bu program kapanir; gozetmen onu yeniden baslatir.
  *
- * Istemciler "klavye" adiyla bulup KBD_READ istegi gonderir; tus gelince cevap alir. */
+ * Istemciler "klavye" adiyla bulup KBD_READ istegi gonderir; tus gelince cevap alir.
+ * Pencere sunucusu ise KBD_SUBSCRIBE ile kendi portunu verir: o andan itibaren
+ * tum tus ve fare olaylari ona mesaj olarak gonderilir.
+ *
+ * Klavye ve fare ayni PS/2 denetleyicisini (8042) paylasir: 0x60 veri, 0x64
+ * durum/komut. Durum yazmacinin 5. biti, gelen baytin fareden mi geldigini soyler. */
 #include <pyos.h>
 #include <pyos/keyboard.h>
 
@@ -57,6 +62,10 @@ static void push(struct key_event ev) {
     if (next != q_tail) { queue[q_head] = ev; q_head = next; }
 }
 
+static bool send_event(struct ipc_msg *m);
+static int  subscriber = -1;          /* pencere sunucusu: tum olaylar ona */
+static int  intr_port = -1;           /* Ctrl+C haberi bekleyen kabuk */
+
 /* ---- Tarama kodlarini cozme ---- */
 static int     extended;
 static uint8_t mods;
@@ -93,7 +102,20 @@ static void handle_scancode(uint8_t sc) {
         if (caps_lock && is_letter(map_normal[code])) shift = !shift;
         key = shift ? map_shift[code] : map_normal[code];
     }
-    if (key) push((struct key_event){ key, mods, (uint8_t)!released });
+    if (!key) return;
+    /* Metin konsolunda program calisirken Ctrl+C: kabuga haber ver (programi o durdurur). */
+    if (!released && (mods & MOD_CTRL) && !(mods & (MOD_ALT | MOD_ALTGR)) && (key == 'c' || key == 'C')
+        && subscriber < 0 && intr_port >= 0) {
+        struct ipc_msg im;
+        msg_init(&im, KBD_INTR_EVENT);
+        if (port_send_nb(intr_port, &im) == 0) return;
+        handle_close(intr_port);
+        intr_port = -1;
+    }
+    struct ipc_msg m;
+    msg_init(&m, KBD_EVENT);
+    m.arg[0] = key; m.arg[1] = mods; m.arg[2] = !released;
+    if (!send_event(&m)) push((struct key_event){ key, mods, (uint8_t)!released });
 }
 
 /* ---- Bekleyen okuma istekleri ---- */
@@ -101,29 +123,108 @@ static void handle_scancode(uint8_t sc) {
 static struct ipc_msg waiters[MAX_WAITERS];
 static int waiter_count;
 
-static void answer(struct ipc_msg *req, struct key_event *ev) {
+static int answer(struct ipc_msg *req, struct key_event *ev) {
     struct ipc_msg resp;
     msg_init(&resp, KBD_READ);
     resp.arg[0] = ev->key;
     resp.arg[1] = ev->mods;
     resp.arg[2] = ev->pressed;
-    ipc_reply(req, &resp);
+    return ipc_reply(req, &resp);
 }
 
 static void serve_waiters(void) {
     while (waiter_count > 0 && q_tail != q_head) {
         struct key_event ev = queue[q_tail];
-        q_tail = (q_tail + 1) % QUEUE_SIZE;
-        answer(&waiters[0], &ev);
+        /* Bekleyen program durdurulduysa cevap gitmez: tus kaybolmasin, siradakine kalsin. */
+        if (answer(&waiters[0], &ev) == 0) q_tail = (q_tail + 1) % QUEUE_SIZE;
         for (int i = 1; i < waiter_count; i++) waiters[i - 1] = waiters[i];
         waiter_count--;
     }
 }
 
+/* ---- Abone (pencere sunucusu) ---- */
+
+static bool send_event(struct ipc_msg *m) {
+    if (subscriber < 0) return false;
+    int err = port_send_nb(subscriber, m);
+    if (err == -E_PIPE || err == -E_BADF) {      /* abone gitti: eski duzene don */
+        handle_close(subscriber);
+        subscriber = -1;
+        return false;
+    }
+    return true;                                 /* kuyruk doluysa olay duser */
+}
+
+/* ---- Fare ----
+ * Fare 3 baytlik paketler gonderir (tekerlekliyse 4):
+ *   0: dugmeler + isaret bitleri, 1: x hareketi, 2: y hareketi (yukari +), 3: tekerlek */
+static bool    mouse_ok, mouse_wheel;
+static uint8_t packet[4];
+static int     packet_len;
+static int     acc_dx, acc_dy, acc_wheel, last_buttons = -1;
+
+static void mouse_flush(int buttons) {
+    if (!acc_dx && !acc_dy && !acc_wheel && buttons == last_buttons) return;
+    struct ipc_msg m;
+    msg_init(&m, MOUSE_EVENT);
+    m.arg[0] = acc_dx; m.arg[1] = acc_dy; m.arg[2] = buttons; m.arg[3] = acc_wheel;
+    send_event(&m);
+    acc_dx = acc_dy = acc_wheel = 0;
+    last_buttons = buttons;
+}
+
+static void mouse_byte(uint8_t b) {
+    if (packet_len == 0 && !(b & 0x08)) return;  /* ilk baytin 3. biti hep 1: senkron kaybi */
+    packet[packet_len++] = b;
+    if (packet_len < (mouse_wheel ? 4 : 3)) return;
+    packet_len = 0;
+    if (packet[0] & 0xC0) return;                 /* tasma: bu paketi at */
+    int dx = packet[1] - ((packet[0] & 0x10) ? 256 : 0);
+    int dy = packet[2] - ((packet[0] & 0x20) ? 256 : 0);
+    int wheel = mouse_wheel ? (int8_t)packet[3] : 0;
+    int buttons = packet[0] & 7;
+    if (buttons != last_buttons && last_buttons >= 0) mouse_flush(last_buttons);  /* once hareket */
+    acc_dx += dx; acc_dy -= dy; acc_wheel += wheel;
+    if (buttons != last_buttons) mouse_flush(buttons);
+}
+
+static bool wait_input(void) {                   /* okunacak bayt gelene kadar (en fazla ~50 ms) */
+    for (int i = 0; i < 50; i++) { if (io_in8(0x64) & 1) return true; sleep_ms(1); }
+    return false;
+}
+static void wait_output(void) { for (int i = 0; i < 1000 && (io_in8(0x64) & 2); i++) { } }
+
+static int mouse_cmd(uint8_t cmd) {
+    wait_output(); io_out8(0x64, 0xD4);          /* "siradaki bayt fareye" */
+    wait_output(); io_out8(0x60, cmd);
+    return wait_input() ? (int)io_in8(0x60) : -1;  /* 0xFA = tamam */
+}
+
+static void mouse_init(void) {
+    wait_output(); io_out8(0x64, 0xA8);          /* fare kanalini ac */
+    wait_output(); io_out8(0x64, 0x20);          /* ayar baytini oku */
+    if (!wait_input()) return;
+    uint8_t cfg = (uint8_t)io_in8(0x60);
+    cfg |= 0x02;                                 /* fare kesmesi (IRQ 12) acik */
+    cfg &= ~0x20;                                /* fare saati acik */
+    wait_output(); io_out8(0x64, 0x60);
+    wait_output(); io_out8(0x60, cfg);
+    if (mouse_cmd(0xF6) != 0xFA) return;         /* varsayilan ayarlar */
+    /* Tekerlegi acmanin gizli yolu: ornekleme hizini 200, 100, 80 yap ve kimligi sor */
+    mouse_cmd(0xF3); mouse_cmd(200); mouse_cmd(0xF3); mouse_cmd(100); mouse_cmd(0xF3); mouse_cmd(80);
+    if (mouse_cmd(0xF2) == 0xFA && wait_input()) mouse_wheel = io_in8(0x60) == 3;
+    mouse_ok = mouse_cmd(0xF4) == 0xFA;          /* hareketleri gondermeye basla */
+}
+
 static void read_hardware(void) {
     /* Durum yazmacinin 0. biti: okunacak bayt var. Bir kesme bildiriminde
-     * birden fazla tus olabilir, hepsini oku. */
-    while (io_in8(0x64) & 1) handle_scancode((uint8_t)io_in8(0x60));
+     * birden fazla bayt olabilir, hepsini oku. 5. bit: bayt fareden. */
+    long st;
+    while ((st = io_in8(0x64)) & 1) {
+        uint8_t b = (uint8_t)io_in8(0x60);
+        if (st & 0x20) mouse_byte(b); else handle_scancode(b);
+    }
+    if (last_buttons >= 0) mouse_flush(last_buttons);   /* biriken hareketi tek olayda gonder */
 }
 
 int main(void) {
@@ -132,9 +233,15 @@ int main(void) {
 
     long err = io_in8(0x64);
     if (err < 0) { printf("klavye: G/Ç izni yok (%ld). Bu program sürücü olarak başlatılmalı.\n", err); return 1; }
+    mouse_init();
+    while (io_in8(0x64) & 1) io_in8(0x60);       /* bekleyen eski baytlari temizle */
+    last_buttons = -1;
     if ((err = irq_bind(1, port)) < 0) { printf("klavye: kesme bağlanamadı (%ld)\n", err); return 1; }
-    read_hardware();                             /* bekleyen eski baytlari temizle */
+    if (mouse_ok && irq_bind(12, port) < 0) mouse_ok = false;
+    read_hardware();
     if ((err = name_register("klavye", port)) < 0) { printf("klavye: isim kaydı başarısız (%ld)\n", err); return 1; }
+    if (mouse_ok) name_register("fare", port);
+    else printf("klavye: fare bulunamadı\n");
 
     for (;;) {
         struct ipc_msg m;
@@ -148,6 +255,23 @@ int main(void) {
             if (waiter_count < MAX_WAITERS) waiters[waiter_count++] = m;
             else { struct ipc_msg r; msg_init(&r, KBD_READ); r.arg[0] = -E_AGAIN; ipc_reply(&m, &r); }
             break;
+        case KBD_SUBSCRIBE: {
+            if (subscriber >= 0) handle_close(subscriber);
+            subscriber = m.cap;
+            m.cap = -1;                          /* tutamagi sakliyoruz, kapatma */
+            struct ipc_msg r; msg_init(&r, KBD_SUBSCRIBE);
+            r.arg[0] = 0; r.arg[1] = mouse_ok; r.arg[2] = mouse_wheel;
+            ipc_reply(&m, &r);
+            break;
+        }
+        case KBD_INTR: {
+            if (intr_port >= 0) handle_close(intr_port);
+            intr_port = m.cap;
+            m.cap = -1;
+            struct ipc_msg r; msg_init(&r, KBD_INTR);
+            ipc_reply(&m, &r);
+            break;
+        }
         case KBD_TEST_CRASH:
             printf("klavye: test için bilerek çöküyorum!\n");
             *(volatile int *)0 = 1;              /* gecersiz adres: cekirdek bu sureci kapatir */
