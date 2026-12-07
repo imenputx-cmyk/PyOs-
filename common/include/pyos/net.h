@@ -43,10 +43,16 @@ struct nic_shared {
 #define NET_RECV     9   /* arg0 = soket, arg1 = en fazla bayt, arg2 = zaman asimi ms (0 = sonsuz)
                             -> bayt (0: TCP baglantisi kapandi); UDP: arg2 = gonderen IPv4, arg3 = port */
 #define NET_CLOSE    10  /* arg0 = soket                                                     */
-#define NET_RESOLVE  11  /* data = bilgisayar adi -> arg1 = IPv4                             */
+#define NET_RESOLVE  11  /* data = bilgisayar adi, arg0 = NET_WANT_* -> arg1 = IPv4 (ya da IPv6) */
 #define NET_PING     12  /* arg1 = IPv4, arg2 = sira no, arg3 = zaman asimi ms -> sure (ms)  */
 #define NET_SOCKNAME 13  /* arg0 = soket -> arg1 = yerel IPv4, arg2 = yerel port              */
 #define NET_SET_DNS  14  /* arg0 = sira (0, 1), arg1 = DNS sunucusunun IPv4'u                  */
+
+/* IPv6: istekte adres arg1 yerine data'da 16 bayt olarak gider (length = 16); cevapta da
+ * (NET_ACCEPT, NET_RECV, NET_RESOLVE, NET_SOCKNAME) adres IPv6 ise data'dadir, arg1/arg2 = 0. */
+#define NET_WANT_V4   0   /* NET_RESOLVE: sadece IPv4 */
+#define NET_WANT_V6   6   /* sadece IPv6 */
+#define NET_WANT_ANY 46   /* once IPv4, yoksa IPv6 */
 
 #define NET_TCP      1
 #define NET_UDP      2
@@ -61,4 +67,14 @@ struct net_info {
     uint8_t  link_up, dhcp_bound, has_card;
     char     card[40];
     uint64_t rx_packets, tx_packets, rx_bytes, tx_bytes;
+    uint8_t  ip6[3][16];          /* IPv6 adresleri (0: yerel "fe80::", 1-2: SLAAC) */
+    uint8_t  ip6_state[3];        /* 0 yok, 1 deneniyor, 2 gecerli */
 };
+
+/* Programlarda IPv4 ya da IPv6 adres */
+struct net_addr {
+    int      v6;                  /* 0: IPv4 (ip), 1: IPv6 (ip6) */
+    uint32_t ip;
+    uint8_t  ip6[16];
+};
+#define NET_ADDR_STRLEN 46

@@ -41,6 +41,7 @@
 #define CTRL_RST    (1u << 26)
 #define STATUS_LU   (1u << 1)    /* baglanti var */
 #define RCTL_EN     (1u << 1)
+#define RCTL_MPE    (1u << 4)    /* coklu yayin (multicast) cercevelerinin hepsini al (IPv6 komsu bulma) */
 #define RCTL_BAM    (1u << 15)   /* yayin (broadcast) cerceveleri al */
 #define RCTL_SECRC  (1u << 26)   /* sondaki CRC'yi at */
 #define TCTL_EN     (1u << 1)
@@ -145,7 +146,7 @@ static bool init_card(void) {
     wr(REG_RDH, 0);
     wr(REG_RDT, RX_COUNT - 1);                              /* hepsi kartin */
     wr(REG_RDTR, 0);
-    wr(REG_RCTL, RCTL_EN | RCTL_BAM | RCTL_SECRC);          /* 2048 baytlik tamponlar */
+    wr(REG_RCTL, RCTL_EN | RCTL_MPE | RCTL_BAM | RCTL_SECRC);          /* 2048 baytlik tamponlar */
 
     for (int i = 0; i < TX_COUNT; i++) { txd[i].addr = dma_phys + OFF_TXBUF + (uint64_t)i * BUF_SIZE; txd[i].status = DESC_DD; }
     wr(REG_TDBAL, (uint32_t)(dma_phys + OFF_TXD));

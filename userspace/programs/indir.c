@@ -25,7 +25,13 @@ static int parse_url(const char *s, struct url *u) {
     else if (strncmp(s, "https://", 8) == 0) { s += 8; u->tls = true; }
     else u->tls = false;
     size_t i = 0;
-    while (*s && *s != '/' && *s != ':' && i < sizeof u->host - 1) u->host[i++] = *s++;
+    if (*s == '[') {                             /* IPv6 adresi: http://[fec0::2]:8080/ */
+        s++;
+        while (*s && *s != ']' && i < sizeof u->host - 1) u->host[i++] = *s++;
+        if (*s++ != ']') return -1;
+    } else {
+        while (*s && *s != '/' && *s != ':' && i < sizeof u->host - 1) u->host[i++] = *s++;
+    }
     u->host[i] = '\0';
     u->port = u->tls ? 443 : 80;
     if (*s == ':') { s++; u->port = 0; while (*s >= '0' && *s <= '9') u->port = u->port * 10 + (*s++ - '0'); }
@@ -222,9 +228,11 @@ static bool der_next(struct der *d, uint8_t *tag, struct der *content) {
     return true;
 }
 
-static bool cert_has_ip(const uint8_t *cert, size_t len, uint32_t ip) {
+static bool cert_has_ip(const uint8_t *cert, size_t len, const struct net_addr *ip) {
     static const uint8_t san_oid[] = { 0x55, 0x1D, 0x11 };   /* 2.5.29.17 */
-    uint8_t want[4] = { (uint8_t)(ip >> 24), (uint8_t)(ip >> 16), (uint8_t)(ip >> 8), (uint8_t)ip };
+    uint8_t v4[4] = { (uint8_t)(ip->ip >> 24), (uint8_t)(ip->ip >> 16), (uint8_t)(ip->ip >> 8), (uint8_t)ip->ip };
+    const uint8_t *want = ip->v6 ? ip->ip6 : v4;     /* sertifikada IPv4 4, IPv6 16 bayt */
+    size_t wn = ip->v6 ? 16 : 4;
     struct der d = { cert, len }, c, tbs, e;
     uint8_t tag;
     if (!der_next(&d, &tag, &c) || tag != 0x30) return false;          /* Certificate */
@@ -244,7 +252,7 @@ static bool cert_has_ip(const uint8_t *cert, size_t len, uint32_t ip) {
             struct der names, gn;
             if (!der_next(&val, &tag, &names) || tag != 0x30) return false;
             while (der_next(&names, &tag, &gn))
-                if (tag == 0x87 && gn.n == 4 && !memcmp(gn.p, want, 4)) return true;   /* iPAddress */
+                if (tag == 0x87 && gn.n == wn && !memcmp(gn.p, want, wn)) return true;   /* iPAddress */
             return false;
         }
     }
@@ -254,7 +262,7 @@ static bool cert_has_ip(const uint8_t *cert, size_t len, uint32_t ip) {
 struct ip_check {
     const br_x509_class *vtable;
     const br_x509_class **inner;
-    uint32_t ip;
+    struct net_addr ip;
     int      index;                              /* zincirdeki kacinci sertifika */
     uint8_t  leaf[8192];
     size_t   leaf_len;
@@ -289,7 +297,7 @@ static unsigned ipc_end_chain(const br_x509_class **ctx) {
     struct ip_check *x = (struct ip_check *)ctx;
     unsigned err = (*x->inner)->end_chain(x->inner);
     if (err) return err;                         /* zincir zaten guvenilmez */
-    if (x->too_big || !cert_has_ip(x->leaf, x->leaf_len, x->ip)) return BR_ERR_X509_BAD_SERVER_NAME;
+    if (x->too_big || !cert_has_ip(x->leaf, x->leaf_len, &x->ip)) return BR_ERR_X509_BAD_SERVER_NAME;
     return 0;
 }
 static const br_x509_pkey *ipc_get_pkey(const br_x509_class *const *ctx, unsigned *usages) {
@@ -309,8 +317,8 @@ static bool tls_start(const char *host) {
     uint8_t seed[64];                            /* cekirdegin rastgelelik havuzundan tohum */
     if (entropy(seed, sizeof seed) != sizeof seed) return false;
     br_ssl_engine_inject_entropy(&sc.eng, seed, sizeof seed);
-    uint32_t ip;
-    if (net_parse_ip(host, &ip) == 0) {          /* IP adresi: sertifikada IP olarak yazmali */
+    struct net_addr ip;
+    if (net_parse_addr(host, &ip) == 0) {        /* IP adresi: sertifikada IP olarak yazmali */
         ipc.vtable = &ip_check_class;
         ipc.inner = &xc.vtable;
         ipc.ip = ip;
@@ -374,19 +382,21 @@ int main(int argc, char **argv) {
                 return 1;
             }
         }
-        uint32_t ip;
-        int err = net_resolve(u.host, &ip);
+        struct net_addr ip;
+        int err = net_resolve_addr(u.host, &ip, 0);  /* IPv4, yoksa IPv6 */
         if (err < 0) { printf("indir: %s bulunamadı: %s\n", u.host, strerror(-err)); return 1; }
         sock = net_socket(NET_TCP);
         if (sock < 0) { printf("indir: soket açılamadı: %s\n", strerror(-sock)); return 1; }
-        char ipstr[16];
-        if (!to_stdout) printf("%s (%s:%d) bağlanılıyor%s... ", u.host, net_ip_str(ip, ipstr), u.port,
-                               use_tls ? " (şifreli)" : "");
-        if ((err = net_connect(sock, ip, u.port)) < 0) { printf("olmadı: %s\n", strerror(-err)); conn_close(); return 1; }
+        char ipstr[NET_ADDR_STRLEN];
+        if (!to_stdout) printf(ip.v6 ? "%s ([%s]:%d) bağlanılıyor%s... " : "%s (%s:%d) bağlanılıyor%s... ",
+                               u.host, net_addr_str(&ip, ipstr), u.port, use_tls ? " (şifreli)" : "");
+        if ((err = net_connect_addr(sock, &ip, u.port)) < 0) { printf("olmadı: %s\n", strerror(-err)); conn_close(); return 1; }
         if (use_tls && !tls_start(u.host)) { printf("TLS başlatılamadı\n"); conn_close(); return 1; }
 
+        char hostname[132];                      /* IPv6 adresi koseli parantezle yazilir */
+        snprintf(hostname, sizeof hostname, strchr(u.host, ':') ? "[%s]" : "%s", u.host);
         int n = snprintf(buf, sizeof buf, "GET %s HTTP/1.0\r\nHost: %s\r\nUser-Agent: PyOs-indir/1.1\r\n"
-                         "Accept: */*\r\nConnection: close\r\n\r\n", u.path, u.host);
+                         "Accept: */*\r\nConnection: close\r\n\r\n", u.path, hostname);
         if (conn_send(buf, (size_t)n) != n) {   /* TLS'de el sikisma (sertifika denetimi) burada olur */
             int e = use_tls ? br_ssl_engine_last_error(&sc.eng) : 0;
             printf("%sindir: %s\n", to_stdout ? "" : "\n", e ? tls_error(e) : "istek gönderilemedi");

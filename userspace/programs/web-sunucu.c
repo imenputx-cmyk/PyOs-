@@ -96,19 +96,19 @@ int main(int argc, char **argv) {
     int err = net_bind(ls, 0, port);
     if (err < 0 || (err = net_listen(ls)) < 0) { printf("web-sunucu: port %d açılamadı: %s\n", port, strerror(-err)); return 1; }
     struct net_info in;
-    char ip[16];
+    char ip[NET_ADDR_STRLEN];
     net_info(&in);
     printf("web-sunucu: http://%s:%d/ adresinde %s klasörü sunuluyor (durdurmak için Ctrl+C)\n",
            net_ip_str(in.ip, ip), port, root);
     for (;;) {
-        uint32_t cip; int cport;
-        int c = net_accept(ls, &cip, &cport);
+        struct net_addr cip; int cport;               /* IPv4 ya da IPv6 */
+        int c = net_accept_addr(ls, &cip, &cport);
         if (c < 0) { printf("web-sunucu: %s\n", strerror(-c)); return 1; }
         memset(req, 0, sizeof req);
         int status = serve(c);
         net_close(c);
         char *eol = strchr(req, '\r');
         if (eol) *eol = '\0';
-        printf("%s:%d  %s  -> %d\n", net_ip_str(cip, ip), cport, req, status);
+        printf(cip.v6 ? "[%s]:%d  %s  -> %d\n" : "%s:%d  %s  -> %d\n", net_addr_str(&cip, ip), cport, req, status);
     }
 }

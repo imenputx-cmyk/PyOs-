@@ -22,6 +22,12 @@ int main(int argc, char **argv) {
     printf("MAC adresi:  %02x:%02x:%02x:%02x:%02x:%02x\n", (unsigned)(in.mac & 255), (unsigned)(in.mac >> 8 & 255),
            (unsigned)(in.mac >> 16 & 255), (unsigned)(in.mac >> 24 & 255), (unsigned)(in.mac >> 32 & 255), (unsigned)(in.mac >> 40 & 255));
     printf("Bağlantı:    %s\n", in.link_up ? "\033[32mvar\033[0m" : "\033[31myok\033[0m");
+    for (int i = 0; i < 3; i++) {
+        if (!in.ip6_state[i]) continue;
+        char s6[NET_ADDR_STRLEN];
+        printf("IPv6 adresi: %s%s\n", net_ip6_str(in.ip6[i], s6),
+               in.ip6_state[i] == 1 ? " (deneniyor)" : i == 0 ? " (yerel)" : " (SLAAC)");
+    }
     if (!in.ip) { printf("IP adresi:   henüz yok (DHCP bekleniyor)\n"); return 0; }
     printf("IP adresi:   %s / %s %s\n", net_ip_str(in.ip, a), net_ip_str(in.netmask, b), in.dhcp_bound ? "(DHCP)" : "");
     printf("Ağ geçidi:   %s\n", net_ip_str(in.gateway, c));

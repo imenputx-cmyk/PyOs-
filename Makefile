@@ -88,7 +88,7 @@ $(BUILD)/bin/%: $(BUILD)/user/programs/%.o $(USER_LIB_OBJS) userspace/user.ld
 	$(LD) $(USER_LDFLAGS) $< $(USER_LIB_OBJS) -o $@
 
 # Ag sunucusu "ag": TCP/IP icin lwIP kutuphanesi (third_party/lwip, BSD lisansli)
-LWIP_SRCS   := $(wildcard third_party/lwip/src/core/*.c third_party/lwip/src/core/ipv4/*.c) \
+LWIP_SRCS   := $(wildcard third_party/lwip/src/core/*.c third_party/lwip/src/core/ipv4/*.c third_party/lwip/src/core/ipv6/*.c) \
                third_party/lwip/src/netif/ethernet.c
 LWIP_OBJS   := $(patsubst third_party/lwip/src/%.c,$(BUILD)/lwip/%.o,$(LWIP_SRCS))
 LWIP_INC    := -Iuserspace/lwip -Ithird_party/lwip/src/include
@@ -207,7 +207,7 @@ cat /t1.txt /t2.txt /t3.txt /t4.txt\n
 # Asama 7 testi: masaustunden cikip metin ekraninda (cikti seri porta da gider) calisir
 TEST_A7 := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test > /t1.txt\n{bekle:3000}\
 indir http://10.0.2.2:8123/selam.txt /disk2/selam.txt\n{bekle:2000}cat /disk2/selam.txt /disk2/usb.txt /disk1/merhaba.txt\n\
-cal /disk2/ton660.wav &\n{bekle:300}cal -ton 440 1500\n{bekle:2000}cat /t1.txt\n{bekle}
+cal /disk2/ton660.wav &\n{bekle:300}cal -ton 440 1500\n{bekle:2000}cat /t1.txt\n{bekle}ping -c 2 -6 fec0::2\n{bekle:3000}
 TEST_A7_QEMU := --qemu=-machine --qemu=i8042=off \
     --qemu=-device --qemu=qemu-xhci,id=xhci --qemu=-device --qemu=usb-kbd,bus=xhci.0 --qemu=-device --qemu=usb-mouse,bus=xhci.0 \
     --qemu=-drive --qemu=file=$(BUILD)/test-usb.img,format=raw,if=none,id=usbdisk \
@@ -219,7 +219,9 @@ TEST_TLS := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}ag-test\n{bekle:800
 echo 10.0.2.2 deneme.pyos baska.pyos > /sistem/hosts\nindir -ca /disk1/ca.pem https://deneme.pyos:8443/selam.txt -\n{bekle:4000}\
 indir -ca /disk1/yanlis.pem https://deneme.pyos:8443/selam.txt -\n{bekle:3000}\
 indir -ca /disk1/ca.pem https://baska.pyos:8443/selam.txt -\n{bekle:3000}\
-indir -ca /disk1/ca.pem https://10.0.2.2:8443/selam.txt -\n{bekle:3000}indir https://deneme.pyos:8443/selam.txt -\n{bekle:4000}
+indir -ca /disk1/ca.pem https://10.0.2.2:8443/selam.txt -\n{bekle:3000}indir https://deneme.pyos:8443/selam.txt -\n{bekle:4000}\
+mkdir -p /www\necho ipv6 ile merhaba > /www/m.txt\nweb-sunucu 8080 /www &\n{bekle:1500}\
+indir http://[fec0::5054:ff:fe12:3456]:8080/m.txt -\n{bekle:3000}ag-bilgi\n{bekle}
 
 TEST_FIX := {tuş:ctrl-alt-t}{bekle:1500}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}bekle -y 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}\
 echo gui-ctrlc-tamam > /t5.txt\nls /disk1 > /t6.txt\ncat /disk1/merhaba.txt > /t7.txt\ndf > /t8.txt\n\
@@ -282,6 +284,7 @@ test: $(ISO) $(DISK)
 	    && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-a7.log && grep -q "^agdan usb bellege merhaba" $(BUILD)/test-a7.log \
 	    && grep -q "^nvme diskten merhaba" $(BUILD)/test-a7.log && grep -q "^usb bellekten merhaba" $(BUILD)/test-a7.log \
 	    && grep -q "ses: Intel HDA" $(BUILD)/test-a7.log && ! grep -q "çöktü" $(BUILD)/test-a7.log \
+	    && grep -q "fec0::2: sıra=2" $(BUILD)/test-a7.log \
 	    && python3 tools/wav_frekans.py $(BUILD)/test-ses.wav -birlikte 440 660 \
 	    && dd if=$(BUILD)/test-usb.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
 	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
@@ -291,6 +294,7 @@ test: $(ISO) $(DISK)
 	@# TEST 5: Realtek RTL8139 ag karti (yoklamali surucu) ve HTTPS: kendi kok sertifikamiz,
 	@# "deneme.pyos" ve 10.0.2.2 icin sertifikali yerel HTTPS sunucusu. Dogru kokle adla ve IP ile
 	@# iner; baska kokle, sertifikada olmayan adla ya da bilgisayarin kokleriyle reddedilir.
+	@# Sonra IPv6: SLAAC adresi ve kendi IPv6 adresindeki web sunucusundan indirme.
 	cp $(DISK) $(BUILD)/test-disk.img
 	mkdir -p $(BUILD)/tls $(BUILD)/disk-tls
 	cd $(BUILD)/tls && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 \
@@ -314,6 +318,7 @@ test: $(ISO) $(DISK)
 	    && [ "$$(grep -c '^agdan usb bellege merhaba' $(BUILD)/test-rtl.log)" -ge 2 ] \
 	    && grep -q "güvenilir bir köke bağlanmıyor" $(BUILD)/test-rtl.log \
 	    && grep -q "sertifika bu adrese ait değil" $(BUILD)/test-rtl.log \
+	    && grep -q "^ipv6 ile merhaba" $(BUILD)/test-rtl.log && grep -q "fec0::5054:ff:fe12:3456 (SLAAC)" $(BUILD)/test-rtl.log \
 	    && [ "$$(grep -c 'güvenilir bir köke bağlanmıyor' $(BUILD)/test-rtl.log)" -ge $(if $(CA_BUNDLE),2,1) ] \
 	    && ! grep -q "çöktü" $(BUILD)/test-rtl.log \
 	    && echo "TEST 5 BASARILI ($(BUILD)/test-rtl.png)" || (echo "TEST 5 BASARISIZ ($(BUILD)/test-rtl.log)"; exit 1)

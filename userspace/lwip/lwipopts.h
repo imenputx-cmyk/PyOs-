@@ -9,7 +9,7 @@
 #define LWIP_NETCONN               0
 #define LWIP_SOCKET                0
 #define LWIP_IPV4                  1
-#define LWIP_IPV6                  0
+#define LWIP_IPV6                  1          /* IPv4 ile birlikte (cift yigin) */
 
 /* Bellek: C kutuphanemizin malloc/free'si */
 #define MEM_LIBC_MALLOC            1
@@ -26,6 +26,12 @@
 #define LWIP_DNS                   1
 #define DNS_MAX_SERVERS            2
 #define LWIP_DHCP_DOES_ACD_CHECK   0
+#define LWIP_IPV6_AUTOCONFIG       1          /* SLAAC: yonlendiricinin duyurusundan adres */
+#define LWIP_IPV6_MLD              1
+#define LWIP_IPV6_DHCP6            0
+#define LWIP_ND6_ALLOW_RA_UPDATES  1
+#define LWIP_NETIF_LOOPBACK        1          /* kendi adresine giden paketler (ayni bilgisayarda sunucu) */
+#define IPV6_FRAG_COPYHEADER       1          /* 64 bit isaretciler parca basligina sigmaz */
 #define LWIP_ACD                   0
 
 #define MEMP_NUM_TCP_PCB           32

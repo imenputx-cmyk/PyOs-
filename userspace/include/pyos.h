@@ -178,3 +178,12 @@ int   net_close(int s);
 int   net_sockname(int s, uint32_t *ip, int *port);
 char *net_ip_str(uint32_t ip, char *out);                   /* out en az 16 bayt */
 int   net_parse_ip(const char *s, uint32_t *ip);
+/* IPv4 ya da IPv6 (struct net_addr). family: 4, 6 ya da 0 (once IPv4, yoksa IPv6) */
+int   net_resolve_addr(const char *host, struct net_addr *a, int family);
+int   net_connect_addr(int s, const struct net_addr *a, int port);
+int   net_accept_addr(int s, struct net_addr *a, int *port);
+long  net_ping_addr(const struct net_addr *a, int seq, int timeout_ms);
+int   net_parse_addr(const char *s, struct net_addr *a);         /* "10.0.2.2" ya da "fec0::2" */
+char *net_addr_str(const struct net_addr *a, char *out);         /* out en az NET_ADDR_STRLEN */
+int   net_parse_ip6(const char *s, uint8_t out[16]);
+char *net_ip6_str(const uint8_t a[16], char *out);

@@ -2,7 +2,8 @@
  *
  * Ag karti surucusunden ("ag-karti") ham Ethernet cerceveleri alir ve verir.
  * Aradaki her seyi lwIP yapar: ARP, IP, ICMP (ping), UDP, TCP, DHCP (otomatik
- * IP adresi), DNS (ad cozme). lwIP burada isletim sistemi katmani olmadan
+ * IP adresi), DNS (ad cozme). IPv6 da acik: adres yonlendiricinin duyurusundan
+ * kendiliginden alinir (SLAAC); soketler hem IPv4 hem IPv6 ile calisir. lwIP burada isletim sistemi katmani olmadan
  * (NO_SYS) calisir: her sey bu surecin tek mesaj dongusunde olur.
  *
  * Programlar "ag" adina NET_* istekleri gonderir (pyos/net.h). Bazi istekler
@@ -23,6 +24,8 @@
 #include "lwip/icmp.h"
 #include "lwip/inet_chksum.h"
 #include "lwip/prot/ip4.h"
+#include "lwip/ethip6.h"
+#include "lwip/prot/icmp6.h"
 #include "netif/ethernet.h"
 
 #define MAX_SOCKS    64
@@ -55,7 +58,7 @@ struct pending {                 /* cevabi bekletilen istek */
     long     deadline;           /* ms (0: yok) */
 };
 
-struct udp_item { struct pbuf *p; uint32_t ip; uint16_t port; };
+struct udp_item { struct pbuf *p; ip_addr_t addr; uint16_t port; };
 
 struct sock {
     bool            used;
@@ -82,19 +85,41 @@ struct wait {                    /* DNS ve ping istekleri */
     long     sent, deadline;
 };
 static struct wait     dns_waits[MAX_WAITS], ping_waits[MAX_WAITS];
-static struct raw_pcb *ping_pcb;
+static struct raw_pcb *ping_pcb, *ping6_pcb;
 static const uint16_t  PING_ID = 0x5079;          /* "Py" */
 
-static uint32_t to_host(const ip_addr_t *a) { return lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(a))); }
-static void     to_lwip(ip_addr_t *a, uint32_t ip) { ip_addr_set_ip4_u32(a, lwip_htonl(ip)); }
+static uint32_t to_host(const ip_addr_t *a) { return IP_IS_V6(a) ? 0 : lwip_ntohl(ip4_addr_get_u32(ip_2_ip4(a))); }
+static void     to_lwip(ip_addr_t *a, uint32_t ip) { ip_addr_set_ip4_u32_val(*a, lwip_htonl(ip)); }
 
-static void answer(int reply, uint32_t type, int64_t r, int64_t a1, int64_t a2, int64_t a3) {
+/* Istekteki adres: data'da 16 bayt varsa IPv6, yoksa arg'daki IPv4 */
+static bool get_addr(const struct ipc_msg *m, int64_t v4, ip_addr_t *a) {
+    if (m->length != 16) { to_lwip(a, (uint32_t)v4); return false; }
+    ip_addr_set_zero_ip6(a);
+    memcpy(ip_2_ip6(a)->addr, m->data, 16);
+    ip6_addr_assign_zone(ip_2_ip6(a), IP6_UNICAST, &nif);   /* fe80:: adresleri bu kartta */
+    return true;
+}
+
+/* Cevaba adres koy: IPv4 ise *v4'e, IPv6 ise data'ya */
+static void put_addr(struct ipc_msg *m, const ip_addr_t *a, int64_t *v4) {
+    if (a && IP_IS_V6(a)) { memcpy(m->data, ip_2_ip6(a)->addr, 16); m->length = 16; *v4 = 0; }
+    else *v4 = a ? to_host(a) : 0;
+}
+
+/* Bekletilen cevabi gonder. addr verilirse a1 (ya da UDP'de a2) yerine o konur. */
+static void answer_ex(int reply, uint32_t type, int64_t r, int64_t a1, int64_t a2, int64_t a3,
+                      const ip_addr_t *addr, int slot) {
     if (reply < 0) return;
     struct ipc_msg m;
     msg_init(&m, type);
     m.arg[0] = r; m.arg[1] = a1; m.arg[2] = a2; m.arg[3] = a3;
+    if (addr) put_addr(&m, addr, &m.arg[slot]);
     port_send_nb(reply, &m);
     handle_close(reply);
+}
+
+static void answer(int reply, uint32_t type, int64_t r, int64_t a1, int64_t a2, int64_t a3) {
+    answer_ex(reply, type, r, a1, a2, a3, NULL, 1);
 }
 
 static struct client *client_of(uint64_t pid) {
@@ -120,10 +145,14 @@ static struct sock *sock_new(uint64_t pid, int type) {
     return NULL;
 }
 
-static void finish(struct sock *s, int64_t r, int64_t a1, int64_t a2, int64_t a3) {
-    answer(s->pend.reply, s->pend.type, r, a1, a2, a3);
+static void finish_ex(struct sock *s, int64_t r, int64_t a1, int64_t a2, int64_t a3, const ip_addr_t *addr, int slot) {
+    answer_ex(s->pend.reply, s->pend.type, r, a1, a2, a3, addr, slot);
     s->pend.reply = -1;
     s->pend.type = 0;
+}
+
+static void finish(struct sock *s, int64_t r, int64_t a1, int64_t a2, int64_t a3) {
+    finish_ex(s, r, a1, a2, a3, NULL, 1);
 }
 
 static int map_err(err_t e) {
@@ -240,9 +269,8 @@ static void try_accept(struct sock *l) {
     int id = l->backlog[0];
     memmove(l->backlog, l->backlog + 1, sizeof(int) * (size_t)--l->nbacklog);
     struct sock *s = &socks[id - 1];
-    uint32_t ip = s->tcp ? to_host(&s->tcp->remote_ip) : 0;
     uint16_t port = s->tcp ? s->tcp->remote_port : 0;
-    finish(l, id, ip, port, 0);
+    finish_ex(l, id, 0, port, 0, s->tcp ? &s->tcp->remote_ip : NULL, 1);
 }
 
 /* ================= UDP ================= */
@@ -256,16 +284,16 @@ static void try_recv_udp(struct sock *s) {
     if (max > it->p->tot_len) max = it->p->tot_len;
     uint16_t n = pbuf_copy_partial(it->p, c->buf, max, 0);
     pbuf_free(it->p);
-    uint32_t ip = it->ip; uint16_t port = it->port;
+    ip_addr_t from = it->addr; uint16_t port = it->port;
     s->uq_head = (s->uq_head + 1) % UDP_QUEUE; s->uq_n--;
-    finish(s, n, 0, ip, port);
+    finish_ex(s, n, 0, 0, port, &from, 2);
 }
 
 static void on_udp_recv(void *arg, struct udp_pcb *pcb, struct pbuf *p, const ip_addr_t *addr, u16_t port) {
     (void)pcb;
     struct sock *s = &socks[(intptr_t)arg];
     if (s->uq_n >= UDP_QUEUE) { pbuf_free(p); return; }        /* kuyruk dolu: dusur */
-    s->uq[(s->uq_head + s->uq_n) % UDP_QUEUE] = (struct udp_item){ p, to_host(addr), port };
+    s->uq[(s->uq_head + s->uq_n) % UDP_QUEUE] = (struct udp_item){ p, *addr, port };
     s->uq_n++;
     try_recv_udp(s);
 }
@@ -295,14 +323,12 @@ static void sock_close(struct sock *s) {
 /* ================= Ping ve DNS ================= */
 
 static u8_t on_ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const ip_addr_t *addr) {
-    (void)arg; (void)pcb; (void)addr;
-    if (p->tot_len < IP_HLEN + sizeof(struct icmp_echo_hdr)) return 0;
-    struct ip_hdr iph;
-    pbuf_copy_partial(p, &iph, sizeof iph, 0);
-    uint16_t hlen = IPH_HL_BYTES(&iph);
-    struct icmp_echo_hdr e;
+    (void)arg; (void)addr;
+    uint16_t hlen = (uint16_t)ip_current_header_tot_len();        /* IPv4 ya da IPv6 basligi */
+    struct icmp_echo_hdr e;                                      /* ICMPv6'da da ayni bicim */
     if (pbuf_copy_partial(p, &e, sizeof e, hlen) != sizeof e) return 0;
-    if (e.type != ICMP_ER || e.id != lwip_htons(PING_ID)) return 0;      /* bizim cevabimiz degil */
+    uint8_t want = pcb == ping6_pcb ? ICMP6_TYPE_EREP : ICMP_ER;
+    if (e.type != want || e.id != lwip_htons(PING_ID)) return 0;         /* bizim cevabimiz degil */
     uint16_t seq = lwip_ntohs(e.seqno);
     for (int i = 0; i < MAX_WAITS; i++) {
         struct wait *w = &ping_waits[i];
@@ -314,25 +340,24 @@ static u8_t on_ping_recv(void *arg, struct raw_pcb *pcb, struct pbuf *p, const i
     return 1;                                                           /* yedik */
 }
 
-static int64_t start_ping(int reply, uint32_t ip, uint16_t seq, long timeout) {
-    if (!ping_pcb) return -E_NOMEM;
+static int64_t start_ping(int reply, const ip_addr_t *to, uint16_t seq, long timeout) {
+    struct raw_pcb *pcb = IP_IS_V6(to) ? ping6_pcb : ping_pcb;
+    if (!pcb) return -E_NOMEM;
     struct wait *w = NULL;
     for (int i = 0; i < MAX_WAITS && !w; i++) if (!ping_waits[i].used) w = &ping_waits[i];
     if (!w) return -E_AGAIN;
     struct pbuf *p = pbuf_alloc(PBUF_IP, sizeof(struct icmp_echo_hdr) + 32, PBUF_RAM);
     if (!p) return -E_NOMEM;
     struct icmp_echo_hdr *e = p->payload;
-    ICMPH_TYPE_SET(e, ICMP_ECHO);
+    ICMPH_TYPE_SET(e, IP_IS_V6(to) ? ICMP6_TYPE_EREQ : ICMP_ECHO);
     ICMPH_CODE_SET(e, 0);
     e->id = lwip_htons(PING_ID);
     e->seqno = lwip_htons(seq);
     uint8_t *data = (uint8_t *)(e + 1);
     for (int i = 0; i < 32; i++) data[i] = (uint8_t)('a' + i % 26);
     e->chksum = 0;
-    e->chksum = inet_chksum(e, p->len);
-    ip_addr_t to;
-    to_lwip(&to, ip);
-    err_t err = raw_sendto(ping_pcb, p, &to);
+    if (!IP_IS_V6(to)) e->chksum = inet_chksum(e, p->len);   /* ICMPv6: lwIP hesaplar (sahte baslikla) */
+    err_t err = raw_sendto(pcb, p, to);
     pbuf_free(p);
     if (err != ERR_OK) return map_err(err);
     *w = (struct wait){ true, reply, seq, uptime_ms(), uptime_ms() + (timeout > 0 ? timeout : 2000) };
@@ -343,7 +368,7 @@ static void on_dns(const char *name, const ip_addr_t *addr, void *arg) {
     (void)name;
     struct wait *w = &dns_waits[(intptr_t)arg];
     if (!w->used) return;
-    answer(w->reply, NET_RESOLVE, addr ? 0 : -E_NOHOST, addr ? to_host(addr) : 0, 0, 0);
+    answer_ex(w->reply, NET_RESOLVE, addr ? 0 : -E_NOHOST, 0, 0, 0, addr, 1);
     w->used = false;
 }
 
@@ -396,6 +421,11 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
         in.gateway = lwip_ntohl(ip4_addr_get_u32(netif_ip4_gw(&nif)));
         for (int i = 0; i < 2; i++) in.dns[i] = to_host(dns_getserver((u8_t)i));
         strncpy_safe(in.card, card, sizeof in.card);
+        for (int i = 0; i < 3 && i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+            u8_t st = netif_ip6_addr_state(&nif, i);
+            in.ip6_state[i] = ip6_addr_isvalid(st) ? 2 : ip6_addr_istentative(st) ? 1 : 0;
+            memcpy(in.ip6[i], netif_ip6_addr(&nif, i)->addr, 16);
+        }
         in.rx_packets = rx_packets; in.tx_packets = tx_packets; in.rx_bytes = rx_bytes; in.tx_bytes = tx_bytes;
         memcpy(resp->data, &in, sizeof in);
         resp->length = sizeof in;
@@ -406,8 +436,8 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
         if (type != NET_TCP && type != NET_UDP) { r = -E_INVAL; break; }
         s = sock_new(pid, type);
         if (!s) { r = -E_NOMEM; break; }
-        if (type == NET_TCP) s->tcp = tcp_new();
-        else s->udp = udp_new();
+        if (type == NET_TCP) s->tcp = tcp_new_ip_type(IPADDR_TYPE_ANY);     /* IPv4 ve IPv6 */
+        else s->udp = udp_new_ip_type(IPADDR_TYPE_ANY);
         if (!s->tcp && !s->udp) { s->used = false; r = -E_NOMEM; break; }
         if (s->tcp) tcp_setup(s);
         else udp_recv(s->udp, on_udp_recv, (void *)(intptr_t)(s - socks));
@@ -416,7 +446,7 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
     }
     case NET_CONNECT: {
         ip_addr_t to;
-        to_lwip(&to, (uint32_t)m->arg[1]);
+        get_addr(m, m->arg[1], &to);
         uint16_t port = (uint16_t)m->arg[2];
         if (s->udp) { r = map_err(udp_connect(s->udp, &to, port)); break; }
         if (!s->tcp) { r = s->err ? s->err : -E_NOTCONN; break; }
@@ -427,7 +457,7 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
     }
     case NET_BIND: {
         ip_addr_t a;
-        to_lwip(&a, (uint32_t)m->arg[1]);
+        if (!get_addr(m, m->arg[1], &a) && !m->arg[1]) a = *IP_ANY_TYPE;   /* 0: IPv4 ve IPv6'nin hepsi */
         uint16_t port = (uint16_t)m->arg[2];
         r = s->tcp ? map_err(tcp_bind(s->tcp, &a, port)) : s->udp ? map_err(udp_bind(s->udp, &a, port)) : -E_INVAL;
         break;
@@ -457,7 +487,7 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
             if (!p) { r = -E_NOMEM; break; }
             pbuf_take(p, c->buf, (u16_t)len);
             err_t e;
-            if (m->arg[3]) { ip_addr_t to; to_lwip(&to, (uint32_t)m->arg[2]); e = udp_sendto(s->udp, p, &to, (u16_t)m->arg[3]); }
+            if (m->arg[3]) { ip_addr_t to; get_addr(m, m->arg[2], &to); e = udp_sendto(s->udp, p, &to, (u16_t)m->arg[3]); }
             else e = udp_send(s->udp, p);
             pbuf_free(p);
             r = e == ERR_OK ? (int64_t)len : map_err(e);
@@ -476,8 +506,8 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
         sock_close(s);
         break;
     case NET_SOCKNAME:
-        if (s->tcp)      { resp->arg[1] = to_host(&s->tcp->local_ip); resp->arg[2] = s->tcp->local_port; }
-        else if (s->udp) { resp->arg[1] = to_host(&s->udp->local_ip); resp->arg[2] = s->udp->local_port; }
+        if (s->tcp)      { put_addr(resp, &s->tcp->local_ip, &resp->arg[1]); resp->arg[2] = s->tcp->local_port; }
+        else if (s->udp) { put_addr(resp, &s->udp->local_ip, &resp->arg[1]); resp->arg[2] = s->udp->local_port; }
         break;
     case NET_RESOLVE: {
         char name[128];
@@ -488,8 +518,10 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
         for (int i = 0; i < MAX_WAITS && !w; i++) if (!dns_waits[i].used) { w = &dns_waits[i]; wi = i; }
         if (!w) { r = -E_AGAIN; break; }
         ip_addr_t addr;
-        err_t e = dns_gethostbyname(name, &addr, on_dns, (void *)(intptr_t)wi);
-        if (e == ERR_OK) { resp->arg[1] = to_host(&addr); break; }       /* zaten biliniyor */
+        u8_t want = m->arg[0] == NET_WANT_V6 ? LWIP_DNS_ADDRTYPE_IPV6
+                  : m->arg[0] == NET_WANT_ANY ? LWIP_DNS_ADDRTYPE_IPV4_IPV6 : LWIP_DNS_ADDRTYPE_IPV4;
+        err_t e = dns_gethostbyname_addrtype(name, &addr, on_dns, (void *)(intptr_t)wi, want);
+        if (e == ERR_OK) { put_addr(resp, &addr, &resp->arg[1]); break; }  /* zaten biliniyor */
         if (e != ERR_INPROGRESS) { r = e == ERR_VAL ? -E_NETUNREACH : -E_NOHOST; break; }
         *w = (struct wait){ true, m->reply, 0, uptime_ms(), 0 };
         m->reply = -1;
@@ -502,10 +534,13 @@ static bool handle_request(struct ipc_msg *m, struct ipc_msg *resp) {
         dns_setserver((u8_t)m->arg[0], &a);
         break;
     }
-    case NET_PING:
-        r = start_ping(m->reply, (uint32_t)m->arg[1], (uint16_t)m->arg[2], (long)m->arg[3]);
+    case NET_PING: {
+        ip_addr_t to;
+        get_addr(m, m->arg[1], &to);
+        r = start_ping(m->reply, &to, (uint16_t)m->arg[2], (long)m->arg[3]);
         if (r == 0) { m->reply = -1; return false; }
         break;
+    }
     default:
         r = -E_NOSYS;
     }
@@ -533,8 +568,9 @@ static err_t netif_setup(struct netif *n) {
     n->mtu = 1500;
     n->hwaddr_len = 6;
     for (int i = 0; i < 6; i++) n->hwaddr[i] = (uint8_t)(mac >> (8 * i));
-    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+    n->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_MLD6;
     n->output = etharp_output;
+    n->output_ip6 = ethip6_output;
     n->linkoutput = link_output;
     netif_set_hostname(n, "pyos");
     return ERR_OK;
@@ -594,12 +630,21 @@ static bool connect_card(void) {
     netif_add(&nif, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, NULL, netif_setup, ethernet_input);
     netif_set_default(&nif);
     netif_set_status_callback(&nif, on_status);
+    netif_create_ip6_linklocal_address(&nif, 1);    /* fe80::... (MAC adresinden) */
+    nif.ip6_autoconfig_enabled = 1;                 /* yonlendirici duyurusundan genel adres */
     netif_set_up(&nif);
     if (link) netif_set_link_up(&nif);
     dhcp_start(&nif);
 
     ping_pcb = raw_new(IP_PROTO_ICMP);
-    if (ping_pcb) { raw_recv(ping_pcb, on_ping_recv, NULL); raw_bind(ping_pcb, IP_ADDR_ANY); }
+    if (ping_pcb) { raw_recv(ping_pcb, on_ping_recv, NULL); raw_bind(ping_pcb, IP4_ADDR_ANY); }
+    ping6_pcb = raw_new_ip6(IP6_NEXTH_ICMP6);
+    if (ping6_pcb) {
+        ping6_pcb->chksum_reqd = 1;                 /* ICMPv6 saglamasi sahte basliga baglidir */
+        ping6_pcb->chksum_offset = 2;
+        raw_recv(ping6_pcb, on_ping_recv, NULL);
+        raw_bind(ping6_pcb, IP6_ADDR_ANY);
+    }
     return true;
 }
 
@@ -619,6 +664,14 @@ static void tick(void) {
     static long last_check;
     if (now - last_check < 1000) return;
     last_check = now;
+    static uint32_t shown;                           /* duyurulan IPv6 adresleri */
+    for (int i = 1; i < LWIP_IPV6_NUM_ADDRESSES; i++) {
+        bool ok = ip6_addr_isvalid(netif_ip6_addr_state(&nif, i));
+        char text[NET_ADDR_STRLEN];
+        if (ok && !(shown & 1u << i))
+            printf("ag: IPv6 adresi %s\n", net_ip6_str((const uint8_t *)netif_ip6_addr(&nif, i)->addr, text));
+        shown = ok ? shown | 1u << i : shown & ~(1u << i);
+    }
     for (int i = 0; i < MAX_SOCKS; i++)
         if (socks[i].used && !proc_alive((long)socks[i].pid)) sock_close(&socks[i]);
     for (int i = 0; i < MAX_CLIENTS; i++) {
@@ -652,5 +705,6 @@ int main(void) {
         if (m.cap >= 0) handle_close(m.cap);
         if (m.reply >= 0) handle_close(m.reply);
         receive_frames();
+        netif_poll(&nif);                            /* kendi adresimize gonderilenler */
     }
 }

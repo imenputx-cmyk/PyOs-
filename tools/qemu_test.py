@@ -21,6 +21,7 @@ TR_KEYS = {
     '\t': 'tab', '\x03': 'ctrl-c',
     '\ue000': 'up', '\ue001': 'down', '\ue002': 'left', '\ue003': 'right',
     '+': 'shift-4', '%': 'shift-5', '&': 'shift-6', '(': 'shift-8', ')': 'shift-9',
+    '[': 'alt_r-8', ']': 'alt_r-9',
 }
 
 def key_for(ch):
