@@ -5,29 +5,45 @@
 #include <kprintf.h>
 #include <console.h>
 #include <ipc.h>
+#include <pci.h>
+#include <timer.h>
 
 struct service {
     const char        *program;
     const char        *description;
     struct spawn_opts  opts;
     bool               restart;        /* cokerse yeniden baslat */
+    bool               needs_pci;      /* bir PCI aygitinin surucusu: once aygiti bul */
+    uint8_t            pci_class, pci_sub, pci_progif;
     uint64_t           pid;
     uint32_t           restarts;
+    uint64_t           started_at;     /* ms */
+    uint32_t           quick_fails;    /* baslar baslamaz arka arkaya cokme sayisi */
 };
 
 static struct service services[] = {
-    { "isimler", "isim sunucusu",   { .name_server = true },                         false, 0, 0 },
-    { "klavye",  "klavye sürücüsü", { .io_base = 0x60, .io_count = 5, .irq_mask = 1u << 1 }, true, 0, 0 },
+    { .program = "isimler", .description = "isim sunucusu",   .opts = { .name_server = true } },
+    { .program = "klavye",  .description = "klavye sürücüsü",
+      .opts = { .io_base = 0x60, .io_count = 5, .irq_mask = 1u << 1 }, .restart = true },
+    { .program = "ahci",    .description = "SATA disk sürücüsü", .opts = { .dma = true }, .restart = true,
+      .needs_pci = true, .pci_class = PCI_CLASS_STORAGE, .pci_sub = PCI_SUB_SATA, .pci_progif = PCI_PROGIF_AHCI },
+    { .program = "dosya",   .description = "dosya sistemi (FAT32)", .restart = true },
 };
 #define SERVICE_COUNT (sizeof services / sizeof services[0])
 
 static bool start(struct service *s) {
+    if (s->needs_pci && !s->opts.pci) {
+        size_t idx = 0;
+        s->opts.pci = pci_find_class(s->pci_class, s->pci_sub, s->pci_progif, &idx);
+        if (!s->opts.pci) { klog(LOG_WARN, "%s için aygıt bulunamadı", s->description); return false; }
+    }
     const struct module *m = module_find(s->program);
     if (!m) { klog(LOG_ERROR, "Servis programı bulunamadı: %s", s->program); return false; }
     const char *err;
-    struct process *p = process_spawn(m->name, m->data, m->size, &s->opts, &err);
+    struct process *p = process_spawn(m->name, m->data, m->size, &s->opts, NULL, 0, &err);
     if (!p) { klog(LOG_ERROR, "%s başlatılamadı: %s", s->program, err); return false; }
     s->pid = p->pid;
+    s->started_at = timer_ticks();
     return true;
 }
 
@@ -39,6 +55,20 @@ static void supervisor(void *arg) {
         for (size_t i = 0; i < SERVICE_COUNT; i++) {
             struct service *s = &services[i];
             if (!s->pid || process_alive(s->pid)) continue;
+            int code = -1;
+            process_exit_status(s->pid, &code);
+            if (code == 0) {                       /* kendi istegiyle, hatasiz bitti */
+                klog(LOG_INFO, "%s (%s) görevini bitirdi", s->program, s->description);
+                s->pid = 0;
+                continue;
+            }
+            /* Hemen cokmeye devam ediyorsa (ornegin aygit bozuk) sonsuza kadar deneme */
+            s->quick_fails = timer_ticks() - s->started_at < 2000 ? s->quick_fails + 1 : 0;
+            if (s->quick_fails >= 3) {
+                klog(LOG_ERROR, "%s (%s) art arda çöktü; vazgeçildi", s->program, s->description);
+                s->pid = 0;
+                continue;
+            }
             if (!s->restart) {
                 klog(LOG_ERROR, "%s (%s) durdu; yeniden başlatılamaz", s->program, s->description);
                 s->pid = 0;

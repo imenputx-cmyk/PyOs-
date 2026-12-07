@@ -7,6 +7,7 @@
 #include <string.h>
 #include <panic.h>
 #include <pyos/syscalls.h>
+#include <memobj.h>
 
 #define PORT_QUEUE_MAX 64
 
@@ -15,6 +16,7 @@ struct msg_node {
     struct ipc_msg   msg;
     struct port     *cap_port;       /* yoldaki tutamaklar (gonderme hakki olarak) */
     struct port     *reply_port;
+    struct memobj   *cap_mem;        /* ya da yoldaki bellek nesnesi */
 };
 
 struct port {
@@ -57,6 +59,7 @@ static void send_right_drop(struct port *p) {
 static void release_node_caps(struct msg_node *n) {
     if (n->cap_port)   { send_right_drop(n->cap_port);   port_unref(n->cap_port); }
     if (n->reply_port) { send_right_drop(n->reply_port); port_unref(n->reply_port); }
+    if (n->cap_mem)    memobj_unref(n->cap_mem);
 }
 
 static struct port *port_new(void) {
@@ -97,8 +100,8 @@ static int table_insert(struct handle_table *ht, struct port *p, uint8_t rights)
     uint64_t f = irq_save();
     spin_lock(&ht->lock);
     for (int i = 0; i < IPC_MAX_HANDLES; i++) {
-        if (!ht->slots[i].port) {
-            ht->slots[i] = (struct handle){ p, rights };
+        if (!ht->slots[i].port && !ht->slots[i].mem) {
+            ht->slots[i] = (struct handle){ p, NULL, rights };
             spin_unlock(&ht->lock);
             irq_restore(f);
             return i;
@@ -142,6 +145,7 @@ int ipc_close(struct handle_table *ht, int h) {
     ht->slots[h] = (struct handle){ 0 };
     spin_unlock(&ht->lock);
     irq_restore(f);
+    if (s.mem) { memobj_unref(s.mem); return 0; }
     if (!s.port) return -E_BADF;
 
     if (s.rights & RIGHT_RECV) port_kill(s.port);
@@ -156,8 +160,35 @@ void ipc_close_all(struct handle_table *ht) {
 
 int ipc_handle_count(struct handle_table *ht) {
     int n = 0;
-    for (int i = 0; i < IPC_MAX_HANDLES; i++) if (ht->slots[i].port) n++;
+    for (int i = 0; i < IPC_MAX_HANDLES; i++) if (ht->slots[i].port || ht->slots[i].mem) n++;
     return n;
+}
+
+int ipc_mem_insert(struct handle_table *ht, struct memobj *m) {
+    uint64_t f = irq_save();
+    spin_lock(&ht->lock);
+    for (int i = 0; i < IPC_MAX_HANDLES; i++) {
+        if (!ht->slots[i].port && !ht->slots[i].mem) {
+            ht->slots[i] = (struct handle){ NULL, m, 0 };
+            spin_unlock(&ht->lock);
+            irq_restore(f);
+            return i;
+        }
+    }
+    spin_unlock(&ht->lock);
+    irq_restore(f);
+    return -E_MFILE;
+}
+
+struct memobj *ipc_mem_get(struct handle_table *ht, int h) {
+    if (h < 0 || h >= IPC_MAX_HANDLES) return NULL;
+    uint64_t f = irq_save();
+    spin_lock(&ht->lock);
+    struct memobj *m = ht->slots[h].mem;
+    if (m) memobj_ref(m);
+    spin_unlock(&ht->lock);
+    irq_restore(f);
+    return m;
 }
 
 int ipc_port_alive(struct handle_table *ht, int h) {
@@ -191,7 +222,11 @@ int ipc_send(struct handle_table *ht, int h, struct ipc_msg *msg, int flags, uin
     n->next = NULL;
     n->msg = *msg;
     n->msg.sender = sender;
-    int err = take_cap(ht, msg->cap, &n->cap_port);
+    n->cap_port = n->reply_port = NULL;
+    n->cap_mem = NULL;
+    int err = 0;
+    if (msg->cap != IPC_NO_HANDLE && (n->cap_mem = ipc_mem_get(ht, msg->cap))) { /* bellek nesnesi */ }
+    else err = take_cap(ht, msg->cap, &n->cap_port);
     if (!err) err = take_cap(ht, msg->reply, &n->reply_port);
     if (err) { release_node_caps(n); kfree(n); port_unref(p); return err; }
 
@@ -261,7 +296,13 @@ int ipc_recv(struct handle_table *ht, int h, struct ipc_msg *out, int flags) {
 
     if (n) {
         *out = n->msg;
-        out->cap   = install_cap(ht, n->cap_port);
+        if (n->cap_mem) {
+            int mh = ipc_mem_insert(ht, n->cap_mem);
+            if (mh < 0) memobj_unref(n->cap_mem);
+            out->cap = mh < 0 ? IPC_NO_HANDLE : mh;
+        } else {
+            out->cap = install_cap(ht, n->cap_port);
+        }
         out->reply = install_cap(ht, n->reply_port);
         kfree(n);
     }
@@ -306,7 +347,7 @@ void ipc_give_bootstrap(struct handle_table *ht, bool receive_right) {
     uint64_t f = irq_save();
     spin_lock(&ht->lock);
     if (ht->slots[BOOTSTRAP_HANDLE].port) panic("bootstrap tutamağı dolu");
-    ht->slots[BOOTSTRAP_HANDLE] = (struct handle){ bootstrap_port, receive_right ? RIGHT_RECV : RIGHT_SEND };
+    ht->slots[BOOTSTRAP_HANDLE] = (struct handle){ bootstrap_port, NULL, receive_right ? RIGHT_RECV : RIGHT_SEND };
     spin_unlock(&ht->lock);
     irq_restore(f);
 }
@@ -317,24 +358,29 @@ void ipc_init(void) {
     ipc_give_bootstrap(&kernel_handles, false);
 }
 
-/* ---- Donanim kesmeleri -> port ---- */
+/* ---- Donanim kesmeleri -> port ----
+ * 0-15: eski ISA kesmeleri (IRQ), 16-31: MSI yuvalari (vektor VEC_MSI_BASE + yuva). */
 
 #include <interrupts.h>
 
-static struct port *irq_ports[16];
-static uint64_t     irq_counts[16];
+#define IRQ_SLOTS 32
+
+static struct port *irq_ports[IRQ_SLOTS];
+static uint64_t     irq_counts[IRQ_SLOTS];
 static spinlock_t   irq_lock = SPINLOCK_INIT;
-static bool         irq_handler_installed[16];
+static bool         irq_handler_installed[IRQ_SLOTS];
+static int          msi_next;
 
 static struct regs *on_irq(struct regs *r) {
-    uint8_t irq = r->vector - IRQ_BASE;
+    uint32_t idx = r->vector >= VEC_MSI_BASE ? 16 + (r->vector - VEC_MSI_BASE) : r->vector - IRQ_BASE;
+    if (idx >= IRQ_SLOTS) return r;
     spin_lock(&irq_lock);
-    struct port *p = irq_ports[irq];
-    irq_counts[irq]++;
+    struct port *p = irq_ports[idx];
+    irq_counts[idx]++;
     if (p) {
         spin_lock(&p->lock);
         if (!p->dead) {
-            p->irq_pending |= 1u << irq;            /* birden cok kesme tek bildirimde birlesir */
+            p->irq_pending |= 1u << idx;            /* birden cok kesme tek bildirimde birlesir */
             waitq_wake_one(&p->receivers);
         }
         spin_unlock(&p->lock);
@@ -343,25 +389,46 @@ static struct regs *on_irq(struct regs *r) {
     return r;
 }
 
-int ipc_irq_bind(struct handle_table *ht, uint8_t irq, int h) {
-    if (irq >= 16) return -E_INVAL;
+static int bind_slot(struct handle_table *ht, uint32_t idx, int h) {
     struct port *p = table_get(ht, h, RIGHT_RECV, NULL);
     if (!p) return -E_BADF;
 
     uint64_t f = irq_save();
     spin_lock(&irq_lock);
-    struct port *old = irq_ports[irq];
-    irq_ports[irq] = p;                       /* referansi baglanti tutar */
+    struct port *old = irq_ports[idx];
+    irq_ports[idx] = p;                       /* referansi baglanti tutar */
     p->irq_bound = true;
     if (old) old->irq_bound = false;
-    bool install = !irq_handler_installed[irq];
-    irq_handler_installed[irq] = true;
+    bool install = !irq_handler_installed[idx];
+    irq_handler_installed[idx] = true;
     spin_unlock(&irq_lock);
     irq_restore(f);
 
     if (old) port_unref(old);
-    if (install) irq_register(irq, on_irq);
+    if (install) {
+        if (idx < 16) irq_register((uint8_t)idx, on_irq);
+        else interrupt_register((uint8_t)(VEC_MSI_BASE + idx - 16), on_irq);
+    }
     return 0;
 }
 
-uint64_t ipc_irq_count(uint8_t irq) { return irq < 16 ? irq_counts[irq] : 0; }
+int ipc_irq_bind(struct handle_table *ht, uint8_t irq, int h) {
+    if (irq >= 16) return -E_INVAL;
+    return bind_slot(ht, irq, h);
+}
+
+int ipc_msi_alloc(void) {
+    uint64_t f = irq_save();
+    spin_lock(&irq_lock);
+    int slot = msi_next < 16 ? 16 + msi_next++ : -E_NOMEM;
+    spin_unlock(&irq_lock);
+    irq_restore(f);
+    return slot;
+}
+
+int ipc_msi_bind(struct handle_table *ht, int slot, int h) {
+    if (slot < 16 || slot >= IRQ_SLOTS) return -E_INVAL;
+    return bind_slot(ht, (uint32_t)slot, h);
+}
+
+uint64_t ipc_irq_count(uint8_t irq) { return irq < IRQ_SLOTS ? irq_counts[irq] : 0; }

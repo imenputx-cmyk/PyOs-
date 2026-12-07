@@ -65,7 +65,9 @@ __attribute__((noreturn)) void sched_start_cpu(void);   /* bu cekirdek bos gorev
 bool           sched_can_sleep(void);
 
 struct thread *thread_create_kernel(const char *name, void (*fn)(void *), void *arg);
-struct thread *thread_create_user(struct process *p, const char *name, uint64_t entry, uint64_t user_rsp);
+/* args: programin ilk uc arguman yazmaci (rdi, rsi, rdx) -> main(argc, argv, envp) */
+struct thread *thread_create_user(struct process *p, const char *name, uint64_t entry, uint64_t user_rsp,
+                                  const uint64_t args[3]);
 struct thread *thread_current(void);
 
 void           thread_yield(void);

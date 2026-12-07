@@ -137,7 +137,8 @@ struct thread *thread_create_kernel(const char *name, void (*fn)(void *), void *
     return t;
 }
 
-struct thread *thread_create_user(struct process *p, const char *name, uint64_t entry, uint64_t user_rsp) {
+struct thread *thread_create_user(struct process *p, const char *name, uint64_t entry, uint64_t user_rsp,
+                                  const uint64_t args[3]) {
     struct thread *t = thread_alloc(name);
     if (!t) return NULL;
     if (!alloc_kernel_stack(t)) { kfree(t); return NULL; }
@@ -150,6 +151,7 @@ struct thread *thread_create_user(struct process *p, const char *name, uint64_t 
     r->ss     = GDT_USER_DATA;
     r->rflags = 0x202;
     r->rsp    = user_rsp;
+    if (args) { r->rdi = args[0]; r->rsi = args[1]; r->rdx = args[2]; }
     t->regs   = r;
     publish(t);
     return t;

@@ -1,0 +1,2 @@
+- Aşama 5: AHCI disk, FAT32, kabuk
+- Aşama 6: fare, pencereler

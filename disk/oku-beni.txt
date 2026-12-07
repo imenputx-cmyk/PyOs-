@@ -1,0 +1,10 @@
+PyOs ++ diskine hoş geldin!
+
+Bu dosya bir FAT32 diskinden okunuyor. Disk sürücüsü (ahci) ve dosya
+sistemi (dosya) çekirdekte değil, kullanıcı alanında çalışan programlar.
+
+Denemek için:
+  ls            klasördekileri listeler
+  cat dosya     dosyanın içeriğini gösterir
+  cd klasör     klasöre girer
+  yardım        tüm komutlar

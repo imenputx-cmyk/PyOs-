@@ -6,6 +6,7 @@
  *   sonuc rax'ta doner (negatif = hata kodu)
  * 5. asamada bunlarin uzerine POSIX uyumlu bir C kutuphanesi kuracagiz. */
 #pragma once
+#include <stdint.h>
 
 #define SYS_EXIT          0   /* exit(kod)                                  */
 #define SYS_WRITE         1   /* write(fd, tampon, uzunluk) - hata ayiklama konsolu */
@@ -25,9 +26,34 @@
 #define SYS_IO_IN        16   /* (port, genislik)  - izin verilen portlar   */
 #define SYS_IO_OUT       17   /* (port, genislik, deger)                    */
 #define SYS_SPAWN        18   /* (ad*, uzunluk) -> surec numarasi           */
-#define SYS_WAIT         19   /* (surec numarasi): bitene kadar bekle       */
+#define SYS_WAIT         19   /* (surec numarasi) -> cikis kodu (cokerse -1)  */
 #define SYS_PORT_CALL    20   /* (tutamak, mesaj*, cevap_portu): gonder + cevabi bekle      */
 #define SYS_PORT_REPLY_WAIT 21 /* (cevap_tutamagi, mesaj*, alma_portu): cevapla + siradakini bekle */
+
+/* ---- 5. asama: disk suruculeri, paylasilan bellek, programlari diskten calistirma ---- */
+#define SYS_SPAWN_ELF    22   /* (struct spawn_req*) -> surec numarasi      */
+#define SYS_MEM_CREATE   23   /* (bayt, bayraklar) -> bellek nesnesi tutamagi */
+#define SYS_MEM_MAP      24   /* (tutamak) -> adres (oku + yaz)             */
+#define SYS_MEM_UNMAP    25   /* (adres)                                    */
+#define SYS_MEM_PHYS     26   /* (tutamak, konum) -> fiziksel adres (DMA izni) */
+#define SYS_MMIO_MAP     27   /* (fiziksel adres, boyut) -> adres (aygitin BAR'i icinde) */
+#define SYS_PCI_INFO     28   /* (struct pci_info*) - surucunun aygiti      */
+#define SYS_PCI_READ     29   /* (konum, genislik) -> deger                 */
+#define SYS_PCI_WRITE    30   /* (konum, genislik, deger)                   */
+#define SYS_IRQ_BIND_MSI 31   /* (tutamak): aygitin MSI kesmesini porta bagla */
+#define SYS_MEM_SIZE     32   /* (tutamak) -> bayt                          */
+#define SYS_PROC_ALIVE   33   /* (surec numarasi) -> 1 calisiyor, 0 bitti   */
+#define SYS_TIME         34   /* -> Unix zamani (saniye, UTC)               */
+
+#define MEM_CONTIGUOUS   1    /* fiziksel olarak art arda sayfalar (DMA icin) */
+#define SPAWN_ARGS_MAX   2048 /* arguman + ortam blogunun en buyuk boyutu */
+
+/* SYS_SPAWN_ELF istegi. args: "ad\0arg1\0...\0" [+ "\0" + "AD=DEGER\0..."] */
+struct spawn_req {
+    uint64_t name, name_len;
+    uint64_t elf, elf_size;
+    uint64_t args, args_len;
+};
 
 /* Hata kodlari (POSIX'teki errno degerleriyle ayni) */
 #define E_PERM     1       /* izin yok */
@@ -41,3 +67,10 @@
 #define E_MFILE   24       /* tutamak tablosu dolu */
 #define E_PIPE    32       /* karsi taraf yok (port oldu / gonderen kalmadi) */
 #define E_NOSYS   38       /* boyle bir cagri yok */
+#define E_IO       5       /* giris/cikis (donanim) hatasi */
+#define E_NOEXEC   8       /* calistirilabilir dosya degil */
+#define E_NOTDIR  20       /* klasor degil */
+#define E_ISDIR   21       /* bu bir klasor */
+#define E_NOSPC   28       /* diskte yer kalmadi */
+#define E_NAMETOOLONG 36   /* ad cok uzun */
+#define E_NOTEMPTY 39      /* klasor bos degil */

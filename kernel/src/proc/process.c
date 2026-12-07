@@ -12,6 +12,8 @@
 #include <spinlock.h>
 #include <string.h>
 #include <cpu.h>
+#include <memobj.h>
+#include <pyos/syscalls.h>
 
 static struct process *processes;
 static uint64_t        next_pid = 1;
@@ -22,17 +24,40 @@ static spinlock_t      exit_lock = SPINLOCK_INIT;
 static struct waitq    exit_waiters;
 static uint64_t        exit_count;
 
+/* Son bitenlerin cikis kodlari (wait icin) */
+#define EXIT_RING 32
+static struct { uint64_t pid; int code; } exit_ring[EXIT_RING];
+static uint32_t exit_ring_next;
+
+static void unmap_pages(struct process *p, struct mapping *m) {
+    for (uint64_t i = 0; i < m->pages; i++) vmm_unmap(p->pml4, m->va + i * PAGE_SIZE);
+    if (m->obj) memobj_unref(m->obj);
+}
+
 static void destroy(struct process *p) {
     spin_lock_irqsave(&lock);
     for (struct process **pp = &processes; *pp; pp = &(*pp)->next)
         if (*pp == p) { *pp = p->next; break; }
     spin_unlock_irqrestore(&lock);
     ipc_close_all(&p->handles);        /* portlari kapat: bekleyenler "karsi taraf yok" alir */
+    /* Paylasilan sayfalar ve aygit bellegi surece ait degil: adres alani silinmeden
+     * once eslemeyi kaldir ki onlari "serbest" sanip geri vermesin. */
+    while (p->maps) {
+        struct mapping *m = p->maps;
+        p->maps = m->next;
+        unmap_pages(p, m);
+        kfree(m);
+    }
     vmm_destroy_user_space(p->pml4);
+    uint64_t pid = p->pid;
+    int code = p->exit_code;
     kfree(p);
 
     uint64_t f = irq_save();
     spin_lock(&exit_lock);
+    exit_ring[exit_ring_next % EXIT_RING].pid = pid;
+    exit_ring[exit_ring_next % EXIT_RING].code = code;
+    exit_ring_next++;
     exit_count++;
     waitq_wake_all(&exit_waiters);
     spin_unlock(&exit_lock);
@@ -48,12 +73,128 @@ void process_wait_any_exit(uint64_t *seen) {
     irq_restore(f);
 }
 
+bool process_exit_status(uint64_t pid, int *code) {
+    bool found = false;
+    uint64_t f = irq_save();
+    spin_lock(&exit_lock);
+    for (uint32_t i = 0; i < EXIT_RING; i++)
+        if (exit_ring[i].pid == pid) { *code = exit_ring[i].code; found = true; }
+    spin_unlock(&exit_lock);
+    irq_restore(f);
+    return found;
+}
+
+int process_wait(uint64_t pid) {
+    for (;;) {
+        uint64_t f = irq_save();
+        spin_lock(&exit_lock);
+        uint64_t seen = exit_count;
+        spin_unlock(&exit_lock);
+        irq_restore(f);
+        if (!process_alive(pid)) break;
+        process_wait_any_exit(&seen);
+    }
+    int code = 0;
+    uint64_t f = irq_save();
+    spin_lock(&exit_lock);
+    for (uint32_t i = 0; i < EXIT_RING; i++) if (exit_ring[i].pid == pid) code = exit_ring[i].code;
+    spin_unlock(&exit_lock);
+    irq_restore(f);
+    return code;
+}
+
+/* ---- Eslemeler ---- */
+
+static int64_t add_mapping(struct process *p, struct memobj *obj, uint64_t phys, uint64_t pages, uint64_t flags) {
+    struct mapping *m = kzalloc(sizeof *m);
+    if (!m) return -E_NOMEM;
+    m->va = p->map_next;
+    m->pages = pages;
+    m->obj = obj;
+    p->map_next += (pages + 1) * PAGE_SIZE;          /* aralarda bos bir sayfa: tasmalar yakalansin */
+    for (uint64_t i = 0; i < pages; i++)
+        vmm_map(p->pml4, m->va + i * PAGE_SIZE, obj ? obj->phys[i] : phys + i * PAGE_SIZE, flags);
+    m->next = p->maps;
+    p->maps = m;
+    return (int64_t)m->va;
+}
+
+int64_t process_map_mem(struct process *p, struct memobj *obj) {
+    int64_t va = add_mapping(p, obj, 0, obj->pages, PTE_USER | PTE_WRITE | PTE_NX);
+    if (va < 0) memobj_unref(obj);
+    return va;
+}
+
+int64_t process_map_mmio(struct process *p, uint64_t phys, uint64_t size) {
+    uint64_t off = phys & (PAGE_SIZE - 1);
+    uint64_t pages = ALIGN_UP(size + off, PAGE_SIZE) / PAGE_SIZE;
+    int64_t va = add_mapping(p, NULL, phys - off, pages, PTE_USER | PTE_WRITE | PTE_NOCACHE | PTE_NX);
+    return va < 0 ? va : va + (int64_t)off;
+}
+
+int process_unmap(struct process *p, uint64_t va) {
+    va = ALIGN_DOWN(va, PAGE_SIZE);
+    for (struct mapping **pp = &p->maps; *pp; pp = &(*pp)->next) {
+        struct mapping *m = *pp;
+        if (m->va != va) continue;
+        *pp = m->next;
+        unmap_pages(p, m);
+        kfree(m);
+        return 0;
+    }
+    return -E_INVAL;
+}
+
+/* Argumanlari yeni surecin yiginina yerlestir: once metinler, altina argv ve envp dizileri. */
+static bool push_args(struct process *p, const char *name, const char *args, size_t len, uint64_t out[3], uint64_t *rsp) {
+    char fallback[34];
+    if (!args || len == 0) {                       /* arguman yoksa argv[0] = program adi */
+        size_t n = strlen(name);
+        memcpy(fallback, name, n + 1);
+        args = fallback; len = n + 1;
+    }
+    if (len > SPAWN_ARGS_MAX || args[len - 1] != '\0') return false;
+
+    uint64_t page_va = USER_STACK_TOP - PAGE_SIZE;
+    uint8_t *page = phys_to_virt(vmm_translate(p->pml4, page_va));
+    uint64_t str_va = USER_STACK_TOP - ALIGN_UP(len, 16);
+    memcpy(page + (str_va - page_va), args, len);
+
+    /* Metinleri say: bos metne kadar argv, sonrasi ortam */
+    uint64_t ptrs[130];
+    int argc = 0, envc = 0, n = 0;
+    bool env = false;
+    for (size_t i = 0; i < len; ) {
+        size_t l = strlen(args + i);
+        if (l == 0 && !env) { env = true; i++; ptrs[n++] = 0; continue; }   /* argv sonu */
+        if (l == 0) break;
+        if (n >= 128) return false;
+        ptrs[n++] = str_va + i;
+        if (env) envc++; else argc++;
+        i += l + 1;
+    }
+    if (!env) ptrs[n++] = 0;                       /* argv sonu */
+    ptrs[n++] = 0;                                 /* envp sonu */
+
+    uint64_t arr_va = ALIGN_DOWN(str_va - n * 8, 16);
+    memcpy(page + (arr_va - page_va), ptrs, n * 8);
+    out[0] = (uint64_t)argc;
+    out[1] = arr_va;
+    out[2] = arr_va + (uint64_t)(argc + 1) * 8;
+    *rsp = arr_va - 16;                            /* 16 bayt hizali */
+    (void)envc;
+    return true;
+}
+
 struct process *process_spawn(const char *name, const void *elf, size_t size,
-                              const struct spawn_opts *opts, const char **error) {
+                              const struct spawn_opts *opts, const char *args, size_t args_len,
+                              const char **error) {
     struct process *p = kzalloc(sizeof *p);
     if (!p) { *error = "bellek yetmedi"; return NULL; }
     strncpy_safe(p->name, name, sizeof p->name);
     if (opts) p->perms = *opts;
+    p->map_next  = USER_MAP_BASE;
+    p->exit_code = -1;                             /* cikis cagrisi yapmadan biterse: coktu */
     ipc_give_bootstrap(&p->handles, p->perms.name_server);
     p->pml4 = vmm_create_user_space();
     p->cr3  = virt_to_phys_hhdm(p->pml4);
@@ -74,14 +215,19 @@ struct process *process_spawn(const char *name, const void *elf, size_t size,
         vmm_map(p->pml4, USER_STACK_TOP - i * PAGE_SIZE, phys, PTE_USER | PTE_WRITE | PTE_NX);
     }
 
+    uint64_t regs_args[3], rsp;
+    if (!push_args(p, p->name, args, args_len, regs_args, &rsp)) {
+        *error = "geçersiz argümanlar";
+        ipc_close_all(&p->handles); vmm_destroy_user_space(p->pml4); kfree(p); return NULL;
+    }
+
     spin_lock_irqsave(&lock);
     p->pid = next_pid++;
     p->thread_count = 1;
     p->next = processes;
     processes = p;
     spin_unlock_irqrestore(&lock);
-
-    if (!thread_create_user(p, name, entry, USER_STACK_TOP)) {
+    if (!thread_create_user(p, name, entry, rsp, regs_args)) {
         *error = "görev oluşturulamadı"; destroy(p); return NULL;
     }
     return p;

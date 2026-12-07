@@ -11,4 +11,7 @@ int    memcmp(const void *a, const void *b, size_t n);
 size_t strlen(const char *s);
 int    strcmp(const char *a, const char *b);
 int    strncmp(const char *a, const char *b, size_t n);
+char  *strchr(const char *s, int c);
+char  *strrchr(const char *s, int c);
 char  *strncpy_safe(char *dest, const char *src, size_t size);  /* her zaman '\0' ile biter */
+char  *strncat_safe(char *dest, const char *src, size_t size);  /* dest'in toplam boyutu size */

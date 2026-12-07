@@ -12,6 +12,12 @@
 #include <ipc.h>
 #include <modules.h>
 #include <string.h>
+#include <memobj.h>
+#include <mm.h>
+#include <pci.h>
+#include <smp.h>
+#include <heap.h>
+#include <rtc.h>
 
 static int64_t sys_write(int64_t fd, uint64_t buf, uint64_t len) {
     if (fd != 1 && fd != 2) return -E_BADF;
@@ -120,13 +126,129 @@ static int64_t sys_spawn(uint64_t uname, uint64_t len) {
     const struct module *m = module_find(name);
     if (!m) return -E_NOENT;
     const char *err;
-    struct process *child = process_spawn(m->name, m->data, m->size, NULL, &err);
+    struct process *child = process_spawn(m->name, m->data, m->size, NULL, NULL, 0, &err);
     return child ? (int64_t)child->pid : -E_NOMEM;
 }
 
 static int64_t sys_wait(uint64_t pid) {
-    while (process_alive(pid)) thread_sleep_ms(5);
+    if (pid == process_current()->pid) return -E_INVAL;
+    return process_wait(pid);
+}
+
+/* ---- Programi kullanicinin bellegindeki ELF'ten baslat (diskten okunmus) ---- */
+static int64_t sys_spawn_elf(uint64_t ureq) {
+    struct spawn_req req;
+    if (!copy_from_user(&req, ureq, sizeof req)) return -E_FAULT;
+    char name[32];
+    if (req.name_len == 0 || req.name_len >= sizeof name) return -E_INVAL;
+    if (!copy_from_user(name, req.name, req.name_len)) return -E_FAULT;
+    name[req.name_len] = '\0';
+    if (req.args_len > SPAWN_ARGS_MAX || req.elf_size == 0 || req.elf_size > 64ull * 1024 * 1024) return -E_INVAL;
+    char *args = NULL;
+    if (req.args_len) {
+        args = kmalloc(req.args_len);
+        if (!args) return -E_NOMEM;
+        if (!copy_from_user(args, req.args, req.args_len)) { kfree(args); return -E_FAULT; }
+    }
+    /* ELF'i kopyalamadan, cagiranin adres alanindan okuyarak yukle. */
+    if (!vmm_user_range_ok(process_current()->pml4, req.elf, req.elf_size, false)) { kfree(args); return -E_FAULT; }
+    const char *err;
+    struct process *child = process_spawn(name, (const void *)req.elf, req.elf_size, NULL, args, req.args_len, &err);
+    kfree(args);
+    return child ? (int64_t)child->pid : -E_NOEXEC;
+}
+
+/* ---- Paylasilan bellek ---- */
+static int64_t sys_mem_create(uint64_t bytes, uint64_t flags) {
+    struct process *p = process_current();
+    bool contig = flags & MEM_CONTIGUOUS;
+    if (contig && !p->perms.dma) return -E_PERM;
+    struct memobj *m = memobj_create(bytes, contig);
+    if (!m) return bytes == 0 || bytes > MEMOBJ_MAX_BYTES ? -E_INVAL : -E_NOMEM;
+    int h = ipc_mem_insert(&p->handles, m);
+    if (h < 0) memobj_unref(m);
+    return h;
+}
+
+static int64_t sys_mem_map(int64_t h) {
+    struct process *p = process_current();
+    struct memobj *m = ipc_mem_get(&p->handles, (int)h);
+    if (!m) return -E_BADF;
+    return process_map_mem(p, m);           /* referansi esleme devralir */
+}
+
+static int64_t sys_mem_phys(int64_t h, uint64_t off) {
+    struct process *p = process_current();
+    if (!p->perms.dma) return -E_PERM;
+    struct memobj *m = ipc_mem_get(&p->handles, (int)h);
+    if (!m) return -E_BADF;
+    int64_t r = off < (uint64_t)m->pages * PAGE_SIZE ? (int64_t)(m->phys[off / PAGE_SIZE] + off % PAGE_SIZE) : -E_INVAL;
+    memobj_unref(m);
+    return r;
+}
+
+static int64_t sys_mem_size(int64_t h) {
+    struct memobj *m = ipc_mem_get(&process_current()->handles, (int)h);
+    if (!m) return -E_BADF;
+    int64_t r = (int64_t)m->pages * PAGE_SIZE;
+    memobj_unref(m);
+    return r;
+}
+
+/* ---- PCI aygiti (sadece surucuye verilen) ---- */
+static int64_t sys_mmio_map(uint64_t phys, uint64_t size) {
+    struct process *p = process_current();
+    struct pci_device *d = p->perms.pci;
+    if (!d || size == 0) return -E_PERM;
+    for (int i = 0; i < PCI_BAR_COUNT; i++) {
+        struct pci_info *in = &d->info;
+        if (in->bar_io[i] || !in->bar_size[i]) continue;
+        if (phys >= in->bar[i] && phys + size <= in->bar[i] + in->bar_size[i] && phys + size > phys)
+            return process_map_mmio(p, phys, size);
+    }
+    return -E_PERM;
+}
+
+static int64_t sys_pci_info(uint64_t ubuf) {
+    struct pci_device *d = process_current()->perms.pci;
+    if (!d) return -E_PERM;
+    return copy_to_user(ubuf, &d->info, sizeof d->info) ? 0 : -E_FAULT;
+}
+
+static bool pci_off_ok(uint64_t off, uint64_t width) {
+    return (width == 1 || width == 2 || width == 4) && off + width <= 256 && (off & (width - 1)) == 0;
+}
+
+static int64_t sys_pci_read(uint64_t off, uint64_t width) {
+    struct pci_device *d = process_current()->perms.pci;
+    if (!d) return -E_PERM;
+    if (!pci_off_ok(off, width)) return -E_INVAL;
+    return pci_read(d, (uint8_t)off, (uint8_t)width);
+}
+
+static int64_t sys_pci_write(uint64_t off, uint64_t width, uint64_t value) {
+    struct pci_device *d = process_current()->perms.pci;
+    if (!d) return -E_PERM;
+    if (!pci_off_ok(off, width)) return -E_INVAL;
+    if (off >= 0x10 && off < 0x28) return -E_PERM;      /* BAR'lar: adresleri degistirmek yasak */
+    pci_write(d, (uint8_t)off, (uint8_t)width, (uint32_t)value);
     return 0;
+}
+
+static int64_t sys_irq_bind_msi(int64_t h) {
+    struct process *p = process_current();
+    struct pci_device *d = p->perms.pci;
+    if (!d) return -E_PERM;
+    if (!d->info.has_msi) return -E_NOSYS;
+    if (d->msi_slot < 0) {                              /* surucu yeniden baslarsa ayni yuva */
+        int slot = ipc_msi_alloc();
+        if (slot < 0) return slot;
+        d->msi_slot = slot;
+    }
+    int err = ipc_msi_bind(&p->handles, d->msi_slot, (int)h);
+    if (err) return err;
+    if (pci_enable_msi(d, (uint8_t)(VEC_MSI_BASE + d->msi_slot - 16), cpu_get(0)->lapic_id) < 0) return -E_IO;
+    return d->msi_slot;
 }
 
 static struct regs *on_syscall(struct regs *r) {
@@ -136,6 +258,7 @@ static struct regs *on_syscall(struct regs *r) {
 
     switch (r->rax) {
     case SYS_EXIT:
+        process_current()->exit_code = (int)a1;
         interrupts_disable();
         return sched_exit_current(r);
     case SYS_WRITE:     r->rax = sys_write((int64_t)a1, a2, a3); break;
@@ -164,6 +287,19 @@ static struct regs *on_syscall(struct regs *r) {
     case SYS_WAIT:         r->rax = sys_wait(a1); break;
     case SYS_PORT_CALL:    r->rax = sys_port_call((int64_t)a1, a2, (int64_t)a3); break;
     case SYS_PORT_REPLY_WAIT: r->rax = sys_port_reply_wait((int64_t)a1, a2, (int64_t)a3); break;
+    case SYS_SPAWN_ELF:    r->rax = sys_spawn_elf(a1); break;
+    case SYS_MEM_CREATE:   r->rax = sys_mem_create(a1, a2); break;
+    case SYS_MEM_MAP:      r->rax = sys_mem_map((int64_t)a1); break;
+    case SYS_MEM_UNMAP:    r->rax = process_unmap(process_current(), a1); break;
+    case SYS_MEM_PHYS:     r->rax = sys_mem_phys((int64_t)a1, a2); break;
+    case SYS_MEM_SIZE:     r->rax = sys_mem_size((int64_t)a1); break;
+    case SYS_MMIO_MAP:     r->rax = sys_mmio_map(a1, a2); break;
+    case SYS_PCI_INFO:     r->rax = sys_pci_info(a1); break;
+    case SYS_PCI_READ:     r->rax = sys_pci_read(a1, a2); break;
+    case SYS_PCI_WRITE:    r->rax = sys_pci_write(a1, a2, a3); break;
+    case SYS_IRQ_BIND_MSI: r->rax = sys_irq_bind_msi((int64_t)a1); break;
+    case SYS_PROC_ALIVE:   r->rax = process_alive(a1); break;
+    case SYS_TIME:         r->rax = (uint64_t)rtc_now(); break;
     default:            r->rax = (uint64_t)-E_NOSYS; break;
     }
     interrupts_disable();

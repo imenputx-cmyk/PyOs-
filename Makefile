@@ -9,6 +9,8 @@ AS      := nasm
 BUILD   := build
 ISO     := $(BUILD)/pyos.iso
 KERNEL  := $(BUILD)/kernel.elf
+DISK    := $(BUILD)/disk.img
+DISK_SIZE := 64
 
 # Cekirdek icin derleyici ayarlari: isletim sistemi olmayan ("freestanding")
 # bir ortam icin derliyoruz; standart kutuphane, kayan nokta ve SSE yok.
@@ -26,9 +28,9 @@ OBJS     := $(patsubst kernel/src/%.c,$(BUILD)/obj/%.o,$(C_SRCS)) \
             $(patsubst kernel/src/%.asm,$(BUILD)/obj/%.asm.o,$(ASM_SRCS)) \
             $(patsubst common/src/%.c,$(BUILD)/obj/common/%.o,$(COMMON_SRCS))
 
-.PHONY: all run run-uefi test clean
+.PHONY: all disk run run-uefi test clean
 
-all: $(ISO)
+all: $(ISO) $(DISK)
 
 $(BUILD)/obj/%.o: kernel/src/%.c limine/limine
 	@mkdir -p $(dir $@)
@@ -52,10 +54,12 @@ USER_CFLAGS  := -std=gnu11 -O2 -g -Wall -Wextra -ffreestanding -fno-stack-protec
                 -fno-pic -fno-pie -m64 -march=x86-64 -mno-80387 -mno-mmx -mno-sse -mno-sse2 \
                 -MMD -MP -Iuserspace/include -Icommon/include
 USER_LDFLAGS := -nostdlib -static -z max-page-size=0x1000 -T userspace/user.ld
-USER_LIB_OBJS := $(BUILD)/user/lib/crt0.o $(BUILD)/user/lib/pyos.o $(BUILD)/user/lib/ipc.o \
+USER_LIB_OBJS := $(BUILD)/user/lib/crt0.o \
+                 $(patsubst userspace/lib/%.c,$(BUILD)/user/lib/%.o,$(wildcard userspace/lib/*.c)) \
                  $(patsubst common/src/%.c,$(BUILD)/user/common/%.o,$(COMMON_SRCS))
 # programs/: kullanici programlari, servers/: servisler ve suruculer (hepsi ayni sekilde derlenir)
-PROGRAMS     := $(patsubst userspace/programs/%.c,$(BUILD)/bin/%,$(wildcard userspace/programs/*.c)) \
+USER_PROGRAMS := $(patsubst userspace/programs/%.c,$(BUILD)/bin/%,$(wildcard userspace/programs/*.c))
+PROGRAMS     := $(USER_PROGRAMS) \
                 $(patsubst userspace/servers/%.c,$(BUILD)/bin/%,$(wildcard userspace/servers/*.c))
 
 $(BUILD)/user/lib/crt0.o: userspace/lib/crt0.asm
@@ -108,22 +112,42 @@ $(ISO): $(KERNEL) $(PROGRAMS) limine.conf limine/limine
 	    $(BUILD)/iso -o $@ 2>/dev/null
 	./limine/limine bios-install $@ 2>/dev/null
 
-run: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio
+# ---- Disk: FAT32 kalibi. Programlar /bin'e, disk/ klasorundekiler koke ----
+QEMU_DISK  = -boot d -drive file=$(DISK),format=raw,if=none,id=disk0 -device ide-hd,drive=disk0,bus=ide.0
+
+$(DISK): $(USER_PROGRAMS) $(shell find disk -type f) tools/mkdisk.py
+	python3 tools/mkdisk.py $@ $(DISK_SIZE) disk $(USER_PROGRAMS)
+
+disk: $(DISK)
+
+run: $(ISO) $(DISK)
+	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK)
 
 clean:
 	rm -rf $(BUILD)
 
 # UEFI ile calistir (gercek bilgisayarlarin cogu boyle acilir). Gerekli: apt install ovmf
 OVMF ?= /usr/share/OVMF/OVMF_CODE_4M.fd
-run-uefi: $(ISO)
-	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio \
+run-uefi: $(ISO) $(DISK)
+	qemu-system-x86_64 -M q35 -m 256M -smp 4 -cdrom $(ISO) -serial stdio $(QEMU_DISK) \
 	    -drive if=pflash,format=raw,readonly=on,file=$(OVMF)
 
 # Otomatik deneme: acilir, komut yazar, ekran goruntusu alir
-test: $(ISO)
+# 1) Disksiz: cekirdek kabugu, surec ve surucu testleri
+# 2) Diskli (kalibin kopyasiyla): kabuk, dosya komutlari, diskten program ve dosya-test
+test: $(ISO) $(DISK)
 	python3 tools/qemu_test.py $(ISO) $(BUILD)/test.png --smp 4 --settle 5 --type "test-bellek\nçalıştır merhaba hesap ipc-test\n{bekle}{bekle}{bekle}test-sürücü\n{bekle}servisler\n" > $(BUILD)/test.log; \
-	grep -q "Yığın testi geçti" $(BUILD)/test.log && grep -q "hoşça kal" $(BUILD)/test.log \
+	grep -q "Disk bulunamadı" $(BUILD)/test.log && grep -q "Yığın testi geçti" $(BUILD)/test.log && grep -q "hoşça kal" $(BUILD)/test.log \
 	    && grep -q "asal bulundu" $(BUILD)/test.log && grep -q "test bitti" $(BUILD)/test.log \
 	    && grep -q "yeniden çalışıyor" $(BUILD)/test.log && grep -q "yeniden başlatma: 1" $(BUILD)/test.log \
-	    && echo "TEST BASARILI ($(BUILD)/test.png)" || (echo "TEST BASARISIZ"; exit 1)
+	    && echo "TEST 1 BASARILI ($(BUILD)/test.png)" || (echo "TEST 1 BASARISIZ ($(BUILD)/test.log)"; exit 1)
+	cp $(DISK) $(BUILD)/test-disk.img
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-disk.png --disk $(BUILD)/test-disk.img --smp 4 --settle 5 \
+	    --type "cd belgeler\ncat şiir.txt\necho deneme yazısı > ağaç/yeni.txt\nsay ağaç/yeni.txt\nmkdir -p a/b/c\nrm -r a\nmerhaba bir iki\ndosya-test\n{bekle}{bekle}{bekle}{bekle}çıkış\n" > $(BUILD)/test-disk.log; \
+	grep -q "QEMU HARDDISK" $(BUILD)/test-disk.log && grep -q "ışığa uzanır" $(BUILD)/test-disk.log \
+	    && grep -q "1 satır       2 kelime" $(BUILD)/test-disk.log && grep -q "\[bir\] \[iki\]" $(BUILD)/test-disk.log \
+	    && grep -q "dosya-test: 34/34" $(BUILD)/test-disk.log && grep -q "Çekirdek kabuğuna dönüldü" $(BUILD)/test-disk.log \
+	    && ! grep -q "rm:\|mkdir:\|say:\|çöktü" $(BUILD)/test-disk.log \
+	    && dd if=$(BUILD)/test-disk.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && echo "TEST 2 BASARILI ($(BUILD)/test-disk.png)" || (echo "TEST 2 BASARISIZ ($(BUILD)/test-disk.log)"; exit 1)

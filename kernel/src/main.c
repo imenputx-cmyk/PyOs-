@@ -19,6 +19,8 @@
 #include <timer.h>
 #include <ipc.h>
 #include <services.h>
+#include <pci.h>
+#include <rtc.h>
 #include <pmm.h>
 #include <vmm.h>
 #include <heap.h>
@@ -76,7 +78,7 @@ static void draw_desktop(void) {
     /* ust cubuk */
     fb_fill_round_rect(16, 14, 10, 10, 5, CONSOLE_ACCENT);
     fb_draw_text(36, 11, "PyOs ++", CONSOLE_TEXT, 1);
-    const char *right = "aşama 4 · mikroçekirdek";
+    const char *right = "aşama 5 · disk ve dosyalar";
     fb_draw_text(w - 20 - fb_text_width(right, 1), 11, right, CONSOLE_MUTED, 1);
 
     /* konsol karti */
@@ -113,7 +115,7 @@ void kmain(void) {
     draw_desktop();
 
     console_set_color(CONSOLE_TEXT);
-    kprintf("PyOs ++ 0.4 başlıyor...\n\n");
+    kprintf("PyOs ++ 0.5 başlıyor...\n\n");
 
     /* 1) Bu cekirdegin kimligi (GS), GDT/TSS ve kesme tablosu */
     smp_init_bsp(smp_request.response->bsp_lapic_id);
@@ -149,6 +151,9 @@ void kmain(void) {
     ipc_init();
     modules_init(module_request.response);
     klog(LOG_OK, "Zamanlayıcı, sistem çağrıları ve IPC hazır, %lu program yüklü", module_count());
+    rtc_init();
+    pci_init();
+    klog(LOG_OK, "PCI veri yolunda %lu aygıt bulundu", pci_count());
 
     /* 5) Saat artik bu cekirdegin LAPIC zamanlayicisindan geliyor. Diger
      *    cekirdekleri uyandir ve hazir olmalarini bekle. */

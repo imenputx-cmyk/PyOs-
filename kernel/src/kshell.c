@@ -3,6 +3,7 @@
 #include <pyos/syscalls.h>
 #include <ipc.h>
 #include <services.h>
+#include <pci.h>
 #include <console.h>
 #include <kprintf.h>
 #include <timer.h>
@@ -78,6 +79,31 @@ static void cmd_cpus(int argc, char **argv) {
     }
 }
 
+static const char *pci_class_name(const struct pci_info *in) {
+    switch (in->class_code) {
+    case 0x01: return in->subclass == 0x06 ? "SATA (AHCI) disk denetleyicisi" :
+                      in->subclass == 0x08 ? "NVMe disk denetleyicisi" :
+                      in->subclass == 0x01 ? "IDE disk denetleyicisi" : "depolama denetleyicisi";
+    case 0x02: return "ağ kartı";
+    case 0x03: return "ekran kartı";
+    case 0x04: return "ses / çoklu ortam";
+    case 0x06: return in->subclass == 0x00 ? "ana köprü" : in->subclass == 0x01 ? "ISA köprüsü" : "köprü";
+    case 0x0C: return in->subclass == 0x03 ? "USB denetleyicisi" : in->subclass == 0x05 ? "SMBus" : "seri veri yolu";
+    default:   return "diğer";
+    }
+}
+
+static void cmd_pci(int argc, char **argv) {
+    (void)argc; (void)argv;
+    kprintf("  Konum     Üretici:Aygıt  Sınıf     Açıklama\n");
+    for (size_t i = 0; i < pci_count(); i++) {
+        struct pci_info *in = &pci_get(i)->info;
+        kprintf("  %02x:%02x.%x   %04x:%04x      %02x.%02x.%02x  %s%s\n", in->bus, in->dev, in->fn,
+                in->vendor, in->device, in->class_code, in->subclass, in->prog_if,
+                pci_class_name(in), in->has_msi ? " (MSI)" : "");
+    }
+}
+
 static void cmd_threads(int argc, char **argv) {
     (void)argc; (void)argv;
     static struct thread_info info[128];
@@ -123,13 +149,30 @@ static void cmd_run(int argc, char **argv) {
         const struct module *m = module_find(argv[i]);
         if (!m) { klog(LOG_ERROR, "'%s' adında program yok ('programlar' yazın)", argv[i]); continue; }
         const char *err = NULL;
-        struct process *p = process_spawn(m->name, m->data, m->size, NULL, &err);
+        struct process *p = process_spawn(m->name, m->data, m->size, NULL, NULL, 0, &err);
         if (!p) { klog(LOG_ERROR, "%s başlatılamadı: %s", m->name, err); continue; }
         pids[started++] = p->pid;
     }
     /* Kabuk gibi: hepsi bitene kadar bekle */
     for (int i = 0; i < started; i++)
         while (process_alive(pids[i])) thread_sleep_ms(20);
+}
+
+/* kabuk: kullanici alanindaki kabugu (modul "kabuk") baslatir ve bitmesini
+ * bekler. Bu sirada klavyeyi o okur; cekirdek kabugu uyur. */
+static void cmd_shell(int argc, char **argv) {
+    (void)argc; (void)argv;
+    const struct module *m = module_find("kabuk");
+    if (!m) { klog(LOG_ERROR, "'kabuk' programı bulunamadı"); return; }
+    const char *err = NULL;
+    static const char env[] = "kabuk\0\0PWD=/\0";
+    struct process *p = process_spawn(m->name, m->data, m->size, NULL, env, sizeof env, &err);
+    if (!p) { klog(LOG_ERROR, "kabuk başlatılamadı: %s", err); return; }
+    int code = process_wait(p->pid);
+    console_set_color(CONSOLE_MUTED);
+    if (code == -1) kprintf("Kabuk çöktü. ");
+    kprintf("Çekirdek kabuğuna dönüldü ('kabuk' yazarak geri dönebilirsiniz).\n");
+    console_set_color(CONSOLE_TEXT);
 }
 
 /* test-görev: cekirdek sayisinin iki kati hesaplama gorevi baslatir. Her gorev
@@ -268,8 +311,10 @@ static const struct command commands[] = {
     { "görevler",        "Çalışan görevler",                            cmd_threads },
     { "programlar",      "Çalıştırılabilir kullanıcı programları",      cmd_programs },
     { "süreçler",        "Çalışan kullanıcı süreçleri",                 cmd_processes },
+    { "pci",             "PCI aygıtları",                               cmd_pci },
     { "servisler",       "Sürücüler, servisler ve isim kayıtları",      cmd_services },
     { "çalıştır",        "Program çalıştırır: çalıştır <ad> [ad...]",   cmd_run },
+    { "kabuk",           "Kullanıcı kabuğunu (diskteki programlar) açar", cmd_shell },
     { "temizle",         "Ekranı temizler (Ctrl+L)",                    cmd_clear },
     { "test-görev",      "Görevleri tüm çekirdeklere dağıtır",          cmd_tasktest },
     { "test-bellek",     "kmalloc/kfree testi",                         cmd_memtest },
@@ -404,9 +449,25 @@ static void read_key(struct key_event *ev) {
 
 void kshell_main(void *arg) {
     (void)arg;
+    console_set_cursor_visible(true);
+
+    /* Disk ve dosya sunucusu hazirsa dogrudan kullanici kabuguna gec. Disk
+     * yoksa (ya da bulunamazsa) cekirdek kabugunda kal. */
+    int fs = -1;
+    for (int i = 0; i < 150 && fs < 0; i++) {
+        fs = kname_lookup("dosya");
+        if (fs < 0) thread_sleep_ms(20);
+    }
+    if (fs >= 0) {
+        ipc_close(&kernel_handles, fs);
+        kprintf("\n");
+        cmd_shell(0, NULL);
+    } else {
+        console_set_color(CONSOLE_MUTED);
+        kprintf("\nDisk bulunamadı: çekirdek kabuğu açılıyor.\n");
+    }
     console_set_color(CONSOLE_MUTED);
     kprintf("\nÇekirdek kabuğu hazır. Komutları görmek için 'yardım' yazın.\n\n");
-    console_set_cursor_visible(true);
     prompt();
 
     for (;;) {

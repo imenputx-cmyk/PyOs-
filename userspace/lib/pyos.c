@@ -17,3 +17,13 @@ int puts(const char *s) {
     write(1, "\n", 1);
     return 0;
 }
+
+/* ---- Ortam degiskenleri ---- */
+char **environ;
+
+const char *getenv(const char *name) {
+    size_t n = strlen(name);
+    for (char **e = environ; e && *e; e++)
+        if (strncmp(*e, name, n) == 0 && (*e)[n] == '=') return *e + n + 1;
+    return NULL;
+}

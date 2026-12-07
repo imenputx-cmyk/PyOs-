@@ -17,6 +17,10 @@ TR_KEYS = {
     'İ': 'shift-apostrophe', 'I': 'shift-i', 'Ğ': 'shift-bracket_left', 'Ü': 'shift-bracket_right',
     'Ş': 'shift-semicolon', 'Ö': 'shift-comma', 'Ç': 'shift-dot', '_': 'shift-equal',
     ':': 'shift-slash', '?': 'shift-minus', '!': 'shift-1', '\b': 'backspace',
+    '<': 'less', '>': 'shift-less', '/': 'shift-7', '=': 'shift-0', "'": 'shift-2',
+    '\t': 'tab', '\x03': 'ctrl-c',
+    '\ue000': 'up', '\ue001': 'down', '\ue002': 'left', '\ue003': 'right',
+    '+': 'shift-4', '%': 'shift-5', '&': 'shift-6', '(': 'shift-8', ')': 'shift-9',
 }
 
 def key_for(ch):
@@ -32,13 +36,18 @@ def main():
     ap.add_argument('--wait', default='Acilis tamamlandi', help='seri portta beklenecek metin')
     ap.add_argument('--smp', default='4')
     ap.add_argument('--settle', type=float, default=1.0, help='yazdiktan sonra beklenecek saniye')
+    ap.add_argument('--disk', help='SATA diski olarak takilacak kalip (degistirilir!)')
+    ap.add_argument('--uefi', help='UEFI aygit yazilimi (OVMF) dosyasi')
     args = ap.parse_args()
 
     tmp = tempfile.mkdtemp()
     mon, serial = os.path.join(tmp, 'mon.sock'), os.path.join(tmp, 'serial.log')
     qemu = subprocess.Popen(['qemu-system-x86_64', '-M', 'q35', '-m', '256M', '-smp', args.smp,
-        '-cdrom', args.iso, '-display', 'none', '-serial', f'file:{serial}',
-        '-monitor', f'unix:{mon},server,nowait', '-no-reboot'])
+        '-cdrom', args.iso, '-boot', 'd', '-display', 'none', '-serial', f'file:{serial}',
+        '-monitor', f'unix:{mon},server,nowait', '-no-reboot']
+        + (['-drive', f'file={args.disk},format=raw,if=none,id=disk0',
+            '-device', 'ide-hd,drive=disk0,bus=ide.0'] if args.disk else [])
+        + (['-drive', f'if=pflash,format=raw,readonly=on,file={args.uefi}'] if args.uefi else []))
     try:
         for _ in range(300):
             time.sleep(0.1)
@@ -47,6 +56,8 @@ def main():
             print("UYARI: acilis mesaji gelmedi", file=sys.stderr)
         s = socket.socket(socket.AF_UNIX); s.connect(mon); time.sleep(0.2)
         text = args.type.encode().decode('unicode_escape').encode('latin-1').decode('utf-8')
+        for tok, ch in (('{yukarı}', '\ue000'), ('{aşağı}', '\ue001'), ('{sol}', '\ue002'), ('{sağ}', '\ue003')):
+            text = text.replace(tok, ch)            # ok tuslari
         # "{bekle}" yazilan yerde 1 saniye durulur (orn. surucu yeniden baslarken)
         for part_i, part in enumerate(text.split('{bekle}')):
             if part_i: time.sleep(1.0)
