@@ -6,7 +6,9 @@
  * yazar (DMA), istemci de yazilacak veriyi oraya koyar. */
 #pragma once
 
-#define BLK_INFO    1    /* -> arg0 = sektor sayisi, arg1 = sektor boyutu, data = model adi */
+#define BLK_INFO    1    /* -> arg0 = sektor sayisi, arg1 = sektor boyutu (hep 512), arg2 = ortam
+                            numarasi, arg3 = aygitin gercek blok boyutu (0: 512; 4 KiB bloklu
+                            aygitlarda surucu 512'lik istekleri bloklara cevirir), data = model adi */
 #define BLK_ATTACH  2    /* cap = bellek nesnesi (paylasilan tampon) */
 #define BLK_READ    3    /* arg0 = LBA, arg1 = sektor sayisi, arg2 = tampondaki konum */
 #define BLK_WRITE   4    /* ayni */

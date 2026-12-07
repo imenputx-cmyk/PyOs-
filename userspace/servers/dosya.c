@@ -1026,6 +1026,16 @@ static long do_rename(const char *from, const char *to) {
 
 /* ================= Baslatma ================= */
 
+/* Aygitin gercek blok boyutu (512'nin kati): bolum tablosundaki adresler bu birimdedir */
+static uint32_t native_block(void) {
+    struct ipc_msg m, r;
+    msg_init(&m, BLK_INFO);
+    m.arg[BLK_ARG_DISK] = disk_no;
+    if (ipc_call(disk, &m, &r) || r.arg[0] < 0) return SECTOR;
+    uint32_t b = (uint32_t)r.arg[3];
+    return b >= SECTOR && b <= 4096 && !(b & (b - 1)) ? b : SECTOR;
+}
+
 static int mount(void) {
     uint8_t sec[SECTOR];
     if (disk_read(0, 1, sec) < 0) return -E_IO;
@@ -1035,6 +1045,7 @@ static int mount(void) {
             uint8_t *p = sec + 446 + i * 16;
             if (p[4] == 0x0B || p[4] == 0x0C) {
                 part_lba = p[8] | p[9] << 8 | p[10] << 16 | (uint32_t)p[11] << 24;
+                part_lba *= native_block() / SECTOR;           /* 4 KiB bloklu diskte adres 4 KiB birimindedir */
                 break;
             }
         }
@@ -1051,8 +1062,15 @@ static int mount(void) {
     memcpy(&fat_size, sec + 36, 4);
     memcpy(&root_clus, sec + 44, 4);
     fsinfo_sec = sec[48] | sec[49] << 8;
-    if (bps != SECTOR || !sec_per_clus || !nfats || root_entries != 0 || !fat_size) return -E_INVAL;  /* FAT32 degil */
+    if (bps < SECTOR || bps > 4096 || (bps & (bps - 1)) || !sec_per_clus || !nfats || root_entries != 0 || !fat_size)
+        return -E_INVAL;                                       /* FAT32 degil */
     uint32_t total = total16 ? total16 : total32;
+    /* 4 KiB sektorlu FAT (4 KiB bloklu disklerde boyle bicimlenir): butun sayilari 512'lik
+     * sektore cevir; dosya sunucusunun geri kalani hep 512'lik sektorle calisir. */
+    uint32_t f = bps / SECTOR;
+    sec_per_clus *= f; reserved *= f; fat_size *= f; total *= f;
+    if (fsinfo_sec && fsinfo_sec != 0xFFFF) fsinfo_sec *= f;
+    if (sec_per_clus > 128) return -E_INVAL;                  /* 64 KiB'tan buyuk kume desteklenmiyor */
     data_lba = part_lba + reserved + (uint64_t)nfats * fat_size;
     total_clusters = (uint32_t)((total - (data_lba - part_lba)) / sec_per_clus);
     cluster_bytes = sec_per_clus * SECTOR;

@@ -151,13 +151,15 @@ struct disk {
     uint32_t gen;                /* ortam numarasi: her takilista artar (dosya sunucusu degisimi anlar) */
     struct usb_dev *dev;
     int      func;
-    uint64_t sectors;
+    uint64_t sectors;            /* 512 baytlik sektor olarak */
+    uint32_t ratio;              /* aygitin bir blogu kac sektor (4 KiB blok: 8) */
     char     model[48];
 };
 
 struct client {
     uint64_t pid;
     int      handle;
+    uint8_t *va;                 /* blogun bir kismi yazilip okunurken kopyalamak icin */
     uint64_t size;
     uint64_t phys[256];
 };
@@ -694,14 +696,20 @@ static bool storage_setup(struct usb_dev *d, struct func *f) {
     }
     uint32_t last = (uint32_t)data[0] << 24 | (uint32_t)data[1] << 16 | (uint32_t)data[2] << 8 | data[3];
     uint32_t bsize = (uint32_t)data[4] << 24 | (uint32_t)data[5] << 16 | (uint32_t)data[6] << 8 | data[7];
-    if (bsize != SECTOR) { printf("usb: %s: %u baytlık sektör desteklenmiyor\n", d->name, bsize); return false; }
+    /* Dosya sistemi 512 baytlik sektor kullanir. Buyuk bloklu (orn. 4 KiB) aygitlarda
+     * her istek bloklara cevrilir; blogun bir kismina yazmak icin blok okunup degistirilir. */
+    if (bsize < SECTOR || bsize > PAGE || bsize % SECTOR || (bsize & (bsize - 1))) {
+        printf("usb: %s: %u baytlık sektör desteklenmiyor\n", d->name, bsize);
+        return false;
+    }
     if (slot < 0) { slot = disk_count++; disks[slot] = (struct disk){ .number = -1 }; }
     struct disk *k = &disks[slot];
     k->gone = false;
     k->gen++;
     k->dev = d;
     k->func = (int)(f - d->funcs);
-    k->sectors = (uint64_t)last + 1;
+    k->ratio = bsize / SECTOR;
+    k->sectors = ((uint64_t)last + 1) * k->ratio;
     snprintf(k->model, sizeof k->model, "%s", model[0] ? model : d->name);
     f->disk = slot;
     return true;
@@ -942,7 +950,8 @@ static void attach_device(int parent, int root_port, int port, int speed) {
         } else if (f->kind == F_STORAGE) {
             if (storage_setup(d, f)) {
                 struct disk *k = &disks[f->disk];
-                printf("usb: bellek: %s, %lu MiB (%s)\n", k->model, (unsigned long)(k->sectors / 2048), speed_name(speed));
+                printf("usb: bellek: %s, %lu MiB%s (%s)\n", k->model, (unsigned long)(k->sectors / 2048),
+                       k->ratio > 1 ? (k->ratio == 8 ? ", 4 KiB blok" : ", büyük blok") : "", speed_name(speed));
                 if (k->number >= 0) printf("usb: disk%d: %s (yeniden takıldı)\n", k->number, k->model);
             } else f->kind = F_NONE;
         }
@@ -1149,40 +1158,83 @@ static long attach(uint64_t pid, int h) {
         for (int i = 0; i < MAX_CLIENTS && !c; i++) if (!clients[i].pid) c = &clients[i];
         if (!c) c = &clients[victim++ % MAX_CLIENTS];
     }
-    if (c->pid) handle_close(c->handle);
+    if (c->pid) { if (c->va) mem_unmap(c->va); handle_close(c->handle); }
     c->pid = 0;
+    c->va = NULL;
     for (long off = 0; off < size; off += PAGE) {
         long ph = mem_phys(h, (size_t)off);
         if (ph < 0) { handle_close(h); return ph; }
         c->phys[off / PAGE] = (uint64_t)ph;
     }
+    void *va = mem_map(h);
+    c->va = (long)va < 0 ? NULL : va;
     c->pid = pid; c->handle = h; c->size = (uint64_t)size;
     return 0;
 }
 
-static long transfer(struct disk *k, struct client *c, uint64_t lba, uint64_t count, uint64_t off, bool write) {
-    if (!c) return -E_BADF;
-    if (k->gone) return -E_IO;
-    if (count == 0 || count > BLK_MAX_SECTORS) return -E_INVAL;
-    if (lba + count > k->sectors || lba + count < lba || lba + count > 0xFFFFFFFFull) return -E_INVAL;
-    if (off + count * SECTOR > c->size) return -E_INVAL;
+/* Aygit bloklarini oku / yaz: dlba ve dcount aygitin kendi blok biriminde */
+static long dev_io(struct disk *k, uint64_t dlba, uint64_t dcount, uint64_t *phys, uint32_t *lens, int n,
+                   uint32_t len, bool write) {
+    if (dlba + dcount > 0xFFFFFFFFull) return -E_INVAL;
     struct usb_dev *d = k->dev;
     struct func *f = &d->funcs[k->func];
-    uint64_t phys[24]; uint32_t lens[24];
+    uint8_t cdb[10] = { write ? 0x2A : 0x28, 0,
+                        (uint8_t)(dlba >> 24), (uint8_t)(dlba >> 16), (uint8_t)(dlba >> 8), (uint8_t)dlba,
+                        0, (uint8_t)(dcount >> 8), (uint8_t)dcount, 0 };
+    long r = bot_command(d, f, cdb, 10, !write, phys, lens, n, len);
+    if (r < 0 && !k->gone) r = bot_command(d, f, cdb, 10, !write, phys, lens, n, len);   /* bir kez daha */
+    return r < 0 ? -E_IO : 0;
+}
+
+/* Istemci tamponunun [off, off+len) kismini fiziksel parcalara bol */
+static int segments(struct client *c, uint64_t off, uint64_t len, uint64_t *phys, uint32_t *lens) {
     int n = 0;
-    uint64_t len = count * SECTOR;
     for (uint64_t pos = off; pos < off + len; ) {
         uint64_t in_page = PAGE - pos % PAGE;
         uint64_t take = off + len - pos < in_page ? off + len - pos : in_page;
         phys[n] = c->phys[pos / PAGE] + pos % PAGE; lens[n] = (uint32_t)take; n++;
         pos += take;
     }
-    uint8_t cdb[10] = { write ? 0x2A : 0x28, 0,
-                        (uint8_t)(lba >> 24), (uint8_t)(lba >> 16), (uint8_t)(lba >> 8), (uint8_t)lba,
-                        0, (uint8_t)(count >> 8), (uint8_t)count, 0 };
-    long r = bot_command(d, f, cdb, 10, !write, phys, lens, n, (uint32_t)len);
-    if (r < 0 && !k->gone) r = bot_command(d, f, cdb, 10, !write, phys, lens, n, (uint32_t)len);   /* bir kez daha */
-    return r < 0 ? -E_IO : 0;
+    return n;
+}
+
+static uint8_t *bounce;                          /* bir aygit blogu (en fazla 4 KiB) */
+static uint64_t bounce_phys;
+
+static long transfer(struct disk *k, struct client *c, uint64_t lba, uint64_t count, uint64_t off, bool write) {
+    if (!c) return -E_BADF;
+    if (k->gone) return -E_IO;
+    if (count == 0 || count > BLK_MAX_SECTORS) return -E_INVAL;
+    if (lba + count > k->sectors || lba + count < lba) return -E_INVAL;
+    if (off + count * SECTOR > c->size) return -E_INVAL;
+    uint64_t phys[24]; uint32_t lens[24];
+    uint32_t m = k->ratio;
+    uint64_t end = lba + count;
+    while (lba < end) {
+        if (lba % m == 0 && end - lba >= m) {    /* butun bloklar: dogrudan istemcinin tamponuna */
+            uint64_t blocks = (end - lba) / m;
+            uint64_t len = blocks * m * SECTOR;
+            int n = segments(c, off, len, phys, lens);
+            long r = dev_io(k, lba / m, blocks, phys, lens, n, (uint32_t)len, write);
+            if (r < 0) return r;
+            lba += blocks * m; off += len;
+            continue;
+        }
+        /* blogun bir kismi: blogu ara tampona oku, gerekeni kopyala (yazarken degistirip geri yaz) */
+        if (!c->va) return -E_IO;
+        if (!bounce && !(bounce = dma_alloc(PAGE, &bounce_phys))) return -E_NOMEM;
+        uint64_t first = lba % m, take = m - first < end - lba ? m - first : end - lba;
+        uint32_t blen = m * SECTOR;
+        long r = dev_io(k, lba / m, 1, &bounce_phys, &blen, 1, blen, false);
+        if (r < 0) return r;
+        if (write) {
+            memcpy(bounce + first * SECTOR, c->va + off, take * SECTOR);
+            r = dev_io(k, lba / m, 1, &bounce_phys, &blen, 1, blen, true);
+            if (r < 0) return r;
+        } else memcpy(c->va + off, bounce + first * SECTOR, take * SECTOR);
+        lba += take; off += take * SECTOR;
+    }
+    return 0;
 }
 
 static long flush(struct disk *k) {
@@ -1324,6 +1376,7 @@ static void serve(struct ipc_msg *m) {
         r = k->gone ? -E_IO : (long)k->sectors;
         resp.arg[1] = SECTOR;
         resp.arg[2] = k->gen;
+        resp.arg[3] = (int64_t)k->ratio * SECTOR;
         msg_set_text(&resp, k->model);
         break;
     case BLK_READ:
