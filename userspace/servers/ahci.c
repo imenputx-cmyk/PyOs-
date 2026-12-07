@@ -142,11 +142,17 @@ static void port_start(struct disk *d) {
 
 /* Komut bitene kadar bekle: kesme varsa mesajini, yoksa yoklayarak. */
 static int wait_command(struct disk *d) {
+    long start = uptime_ms();
+    bool armed = false;
+    int err = 0;
     for (long spins = 0; ; spins++) {
         uint32_t is = px_read(d, PX_IS);
-        if (is & IS_TFES) { px_write(d, PX_IS, is); return -E_IO; }
+        if (is & IS_TFES) { px_write(d, PX_IS, is); err = -E_IO; break; }
         if (!(px_read(d, PX_CI) & 1)) { px_write(d, PX_IS, is); break; }
+        if (uptime_ms() - start > 30000) { err = -E_TIMEDOUT; break; }   /* disk cevap vermiyor */
         if (irq_port >= 0) {
+            /* Kesme kaybolursa sonsuza kadar uyumamak icin 50 ms'de bir de bak */
+            if (!armed) { timer_set(irq_port, 50, 50); armed = true; }
             struct ipc_msg m;
             port_recv(irq_port, &m);
             hba_write(HBA_IS, hba_read(HBA_IS));          /* denetleyici seviyesinde de temizle */
@@ -154,6 +160,8 @@ static int wait_command(struct disk *d) {
             yield();
         }
     }
+    if (armed) timer_set(irq_port, 0, 0);
+    if (err) return err;
     if (px_read(d, PX_TFD) & TFD_ERR) return -E_IO;
     return 0;
 }

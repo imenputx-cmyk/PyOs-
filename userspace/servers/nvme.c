@@ -125,6 +125,7 @@ static int submit(struct queue *q, struct sqe *cmd, uint32_t *result) {
     sq_doorbell(q);
 
     long start = uptime_ms();
+    bool armed = false;
     for (long spins = 0; ; spins++) {
         volatile struct cqe *e = &q->cq[q->head];
         if ((e->status & 1) == q->phase) {
@@ -136,13 +137,19 @@ static int submit(struct queue *q, struct sqe *cmd, uint32_t *result) {
             if (q->head == 0) q->phase ^= 1;
             cq_doorbell(q);
             if (got != cid) continue;                  /* eski bir kayit (olmamali) */
+            if (armed) timer_set(irq_port, 0, 0);
             return status ? -E_IO : 0;
         }
-        if (rd32(REG_CSTS) & CSTS_CFS) return -E_IO;
-        if (uptime_ms() - start > 5000) return -E_TIMEDOUT;
+        if (rd32(REG_CSTS) & CSTS_CFS || uptime_ms() - start > 5000) {
+            if (armed) timer_set(irq_port, 0, 0);
+            return rd32(REG_CSTS) & CSTS_CFS ? -E_IO : -E_TIMEDOUT;
+        }
         if (irq_port >= 0 && spins > 4) {
+            /* Kesme gelene kadar uyu. Ama bir kesme kaybolursa (nadiren ilk MSI-X
+             * kesmesi gelmiyor) sonsuza kadar uyumamak icin 50 ms'de bir kuyruga bak. */
+            if (!armed) { timer_set(irq_port, 50, 50); armed = true; }
             struct ipc_msg m;
-            port_recv(irq_port, &m);                   /* kesme gelene kadar uyu */
+            port_recv(irq_port, &m);
         } else if (spins > 100) {
             yield();
         }
