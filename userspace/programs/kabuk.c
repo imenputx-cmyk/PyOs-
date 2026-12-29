@@ -391,6 +391,7 @@ static int cmd_help(int argc, char **argv) {
     if (d) closedir(d);
     out("\n\nÇıktıyı dosyaya yazmak: komut > dosya   (sonuna eklemek: >>)\n");
     out("Beklemeden çalıştırmak: komut &   (örn. cal müzik.wav &)\n");
+    out("Ses kaydı: kaydet ses.wav 5     (sonra: cal ses.wav)\n");
     out("Tuşlar: ←/→ imleç, ↑/↓ geçmiş, Tab tamamlama\n");
     return 0;
 }

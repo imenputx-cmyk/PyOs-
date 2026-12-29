@@ -54,12 +54,16 @@
 #define OFF_RING  0x2000
 #define RING_SIZE 0x10000        /* 64 KiB: 48 kHz stereo'da ~0.34 saniye */
 #define NBDL      8
-#define DMA_SIZE  (OFF_RING + RING_SIZE)
+#define OFF_IN_BDL 0x1800         /* kayit akisinin tanimlari */
+#define OFF_IN_RING (OFF_RING + RING_SIZE)
+#define DMA_SIZE  (OFF_IN_RING + RING_SIZE)
 #define GUARD     4096           /* denetleyicinin onden okudugu kisma yazma */
 #define STREAM_TAG 1
+#define IN_TAG     2
 
 /* Dugum turleri */
 #define W_OUT     0
+#define W_IN      1             /* ADC: analogdan sayisala (kayit) */
 #define W_MIXER   2
 #define W_SELECT  3
 #define W_PIN     4
@@ -78,7 +82,10 @@ static volatile uint64_t *rirb;
 static uint16_t  corb_wp, rirb_rp, corb_entries, rirb_entries;
 static int       codec = -1, afg;
 static struct widget w[128];
-static uint32_t  sd_base;
+static uint32_t  sd_base, sdi_base;      /* cikis ve giris (kayit) akisi yazmaclari */
+static bool      has_in_stream;
+static int       adc = -1;                /* kayit yapan ADC (-1: giris yok) */
+static char      inputs[32];
 static int       dacs[8], ndacs;
 static char      card_name[64];
 static char      outputs[96];
@@ -195,6 +202,55 @@ static void setup_path(void) {
     if (w[pin].pincaps & (1u << 16)) verb12(pin, 0x70C, 2); /* harici yukselteci (EAPD) ac */
 }
 
+/* ADC'den giris ucuna giden yol (arada karistirici / secici olabilir) */
+static bool find_in_path(int nid, int target, int depth) {
+    if (nid <= 0 || nid >= 128 || depth > 6) return false;
+    path[depth] = nid;
+    if (nid == target && depth > 0) { path_len = depth + 1; return true; }
+    struct widget *x = &w[nid];
+    if (depth > 0 && x->type != W_MIXER && x->type != W_SELECT) return false;
+    for (int i = 0; i < x->nconn; i++)
+        if (find_in_path(x->conn[i], target, depth + 1)) { path_idx[depth] = i; return true; }
+    return false;
+}
+
+static void setup_in_path(void) {
+    for (int k = 0; k < path_len; k++) {
+        int nid = path[k];
+        struct widget *x = &w[nid];
+        verb12(nid, 0x705, 0);                   /* guc: D0 */
+        if (k < path_len - 1) {
+            if (x->type != W_MIXER && x->nconn > 1) verb12(nid, 0x701, (uint32_t)path_idx[k]);
+            if (x->caps & (1u << 1)) unmute(nid, false, x->type == W_MIXER || x->type == W_IN ? path_idx[k] : 0);
+        }
+        if (k > 0 && (x->caps & (1u << 2))) unmute(nid, true, 0);
+    }
+    int pin = path[path_len - 1];
+    verb12(pin, 0x707, 0x20);                    /* ucu giris olarak ac */
+    if (w[pin].caps & (1u << 1)) unmute(pin, false, 0);
+}
+
+/* Bir kayit girisi sec: once mikrofon, sonra hat girisi, sonra herhangi bir giris */
+static void scan_inputs(int start, int count) {
+    static const int prefer[] = { 0xA, 0x8, -1 };
+    for (int p = 0; p < 3; p++) {
+        for (int n = start; n < start + count && n < 128; n++) {
+            struct widget *x = &w[n];
+            if (x->type != W_PIN || !(x->pincaps & (1u << 5))) continue;    /* giris yapamaz */
+            uint32_t conn = x->config >> 30, dev = (x->config >> 20) & 0xF;
+            if (conn == 1) continue;
+            if (prefer[p] >= 0 ? dev != (uint32_t)prefer[p] : dev == 0xA || dev == 0x8) continue;
+            for (int a = start; a < start + count && a < 128; a++) {
+                if (w[a].type != W_IN || !find_in_path(a, n, 0)) continue;
+                adc = a;
+                setup_in_path();
+                strncpy_safe(inputs, dev == 0xA ? "mikrofon" : dev == 0x8 ? "hat girişi" : "giriş", sizeof inputs);
+                return;
+            }
+        }
+    }
+}
+
 static bool scan_codec(int c) {
     codec = c;
     uint32_t sub = param(0, 0x04);
@@ -234,6 +290,8 @@ static bool scan_codec(int c) {
             snprintf(outputs + l, sizeof outputs - l, "%s%s", l ? ", " : "", device_name(x->config));
         }
     }
+    adc = -1; inputs[0] = 0;
+    if (ndacs > 0) scan_inputs(start, count);
     return ndacs > 0;
 }
 
@@ -299,6 +357,8 @@ static bool init_controller(void) {
     uint32_t iss = (gcap >> 8) & 0xF, oss = (gcap >> 12) & 0xF;
     if (!oss) { printf("ses: çıkış akışı yok\n"); return false; }
     sd_base = 0x80 + iss * 0x20;
+    sdi_base = 0x80;                             /* ilk giris akisi */
+    has_in_stream = iss > 0;
 
     for (int c = 0; c < 15; c++) {
         if (!(codecs & (1u << c))) continue;
@@ -396,6 +456,7 @@ struct client {
     uint64_t last_out;                   /* son cercevesinin halkadaki yeri (+1) */
     struct { bool active; struct ipc_msg req; uint32_t len, done; } pend;
     struct { bool active; struct ipc_msg req; } drain;
+    struct { bool active; struct ipc_msg req; uint32_t len; } rpend;   /* SND_READ */
 };
 static struct client clients[MAX_CLIENTS];
 
@@ -435,8 +496,11 @@ static void close_stream(struct client *c, long code, bool dead) {
     if (!open_streams()) stop_at = committed + OUT_RATE / 5;
 }
 
+static void rec_stop(struct client *c, bool dead);
+
 static void forget_client(struct client *c) {
     close_stream(c, 0, true);
+    rec_stop(c, true);
     mem_unmap(c->va);
     handle_close(c->handle);
     c->pid = 0;
@@ -541,7 +605,142 @@ static void commit(void) {
     }
 }
 
+/* ================= Kayit =================
+ * Giris akisi da 48 kHz, 16 bit stereo calisir; denetleyici ornekleri ikinci halkaya
+ * yazar. Her 10 ms'de yeni ornekler programin istedigi hiza cevrilip (dogrusal
+ * aradegerleme) kayit kuyruguna konur. SND_READ istenen kadar birikince cevaplanir.
+ * Ayni anda tek program kayit yapabilir. */
+#define REC_FIFO 32768                   /* cikis hizinda cerceve (~0.7 s ve daha fazla) */
+
+static struct client *rec_client;
+static bool     recording;
+static uint32_t last_ilpib;
+static uint64_t captured, rec_pos;       /* denetleyicinin yazdigi / bizim okudugumuz (cerceve) */
+static uint32_t rec_ch, rec_bits, rec_fsize;
+static uint64_t rec_step, rec_frac;
+static int32_t  rec_prev[2], rec_cur[2];
+static int16_t  rec_fifo[REC_FIFO][2];
+static uint32_t rec_head, rec_count;
+static long     rec_progress;
+
+static void in_stream_stop(void) {
+    if (!recording) return;
+    w8(sdi_base + SD_CTL0, 0);
+    for (int i = 0; i < 20 && (r8(sdi_base + SD_CTL0) & 2); i++) sleep_ms(1);
+    verb12(adc, 0x706, 0);
+    recording = false;
+}
+
+static void in_stream_start(void) {
+    w8(sdi_base + SD_CTL0, 1);
+    for (int i = 0; i < 20 && !(r8(sdi_base + SD_CTL0) & 1); i++) sleep_ms(1);
+    w8(sdi_base + SD_CTL0, 0);
+    for (int i = 0; i < 20 && (r8(sdi_base + SD_CTL0) & 1); i++) sleep_ms(1);
+    uint64_t *bdl = (uint64_t *)(dma + OFF_IN_BDL);
+    for (int i = 0; i < NBDL; i++) {
+        bdl[i * 2] = dma_phys + OFF_IN_RING + (uint64_t)i * (RING_SIZE / NBDL);
+        bdl[i * 2 + 1] = RING_SIZE / NBDL;
+    }
+    memset(dma + OFF_IN_RING, 0, RING_SIZE);
+    w32(sdi_base + SD_CBL, RING_SIZE);
+    w16(sdi_base + SD_LVI, NBDL - 1);
+    w16(sdi_base + SD_FMT, OUT_FMT);
+    w32(sdi_base + SD_BDPL, (uint32_t)(dma_phys + OFF_IN_BDL));
+    w32(sdi_base + SD_BDPU, (uint32_t)((dma_phys + OFF_IN_BDL) >> 32));
+    w8(sdi_base + SD_CTL2, (uint8_t)((r8(sdi_base + SD_CTL2) & 0x0F) | IN_TAG << 4));
+    verb12(adc, 0x706, IN_TAG << 4);             /* ADC ornekleri akis 2'ye versin */
+    verb4(adc, 0x2, OUT_FMT);
+    w8(sdi_base + SD_STS, 0x1C);
+    captured = rec_pos = 0;
+    last_ilpib = 0;
+    rec_progress = uptime_ms();
+    w8(sdi_base + SD_CTL0, 2);
+    recording = true;
+}
+
+static long rec_open(struct client *c, uint32_t rate, uint32_t ch, uint32_t bits) {
+    if (adc < 0 || !has_in_stream) return -E_NOENT;
+    if (rate < 4000 || rate > 192000 || (ch != 1 && ch != 2) || (bits != 8 && bits != 16)) return -E_INVAL;
+    if (rec_client && rec_client != c) return -E_BUSY;
+    rec_client = c;
+    rec_ch = ch; rec_bits = bits; rec_fsize = ch * bits / 8;
+    rec_step = ((uint64_t)OUT_RATE << 32) / rate;    /* giris cercevesi basina cikis ilerlemesi */
+    rec_frac = 1ull << 32;
+    rec_prev[0] = rec_prev[1] = rec_cur[0] = rec_cur[1] = 0;
+    rec_head = rec_count = 0;
+    if (!recording) in_stream_start();
+    return 0;
+}
+
+static void rec_stop(struct client *c, bool dead) {
+    if (rec_client != c || !c) return;
+    if (c->rpend.active) {
+        if (dead) handle_close(c->rpend.req.reply); else answer(&c->rpend.req, -E_PIPE);
+        c->rpend.active = false;
+    }
+    rec_client = NULL;
+    in_stream_stop();
+}
+
+/* Bekleyen SND_READ'i yeterince ornek birikmisse cevapla */
+static void rec_deliver(void) {
+    struct client *c = rec_client;
+    if (!c || !c->rpend.active) return;
+    uint32_t want = c->rpend.len / rec_fsize;
+    if (want > REC_FIFO / 2) want = REC_FIFO / 2;
+    if (rec_count < want) return;
+    uint8_t *dst = c->va;
+    for (uint32_t i = 0; i < want; i++) {
+        int16_t *f = rec_fifo[(rec_head + i) % REC_FIFO];
+        int32_t l = f[0], r = f[1];
+        if (rec_ch == 1) l = (l + r) / 2;
+        if (rec_bits == 16) {
+            *dst++ = (uint8_t)l; *dst++ = (uint8_t)(l >> 8);
+            if (rec_ch == 2) { *dst++ = (uint8_t)r; *dst++ = (uint8_t)(r >> 8); }
+        } else {
+            *dst++ = (uint8_t)((l >> 8) + 128);
+            if (rec_ch == 2) *dst++ = (uint8_t)((r >> 8) + 128);
+        }
+    }
+    rec_head = (rec_head + want) % REC_FIFO;
+    rec_count -= want;
+    answer(&c->rpend.req, (long)(want * rec_fsize));
+    c->rpend.active = false;
+}
+
+static void rec_pump(void) {
+    uint32_t lpib = r32(sdi_base + SD_LPIB) % RING_SIZE;
+    uint32_t delta = (lpib + RING_SIZE - last_ilpib) % RING_SIZE;
+    if (delta) rec_progress = uptime_ms();
+    captured += delta / 4;
+    last_ilpib = lpib - lpib % 4;
+    if (captured - rec_pos > RING_FRAMES - GUARD_F) rec_pos = captured - (RING_FRAMES - GUARD_F);  /* geride kaldik */
+    for (; rec_pos < captured; rec_pos++) {
+        const int16_t *in = (const int16_t *)(dma + OFF_IN_RING + rec_pos % RING_FRAMES * 4);
+        rec_prev[0] = rec_cur[0]; rec_prev[1] = rec_cur[1];
+        rec_cur[0] = in[0]; rec_cur[1] = in[1];
+        while (rec_frac < 1ull << 32) {          /* bu iki giris cercevesi arasina dusen cikislar */
+            int32_t t = (int32_t)(rec_frac >> 16);
+            if (rec_count < REC_FIFO) {
+                int16_t *o = rec_fifo[(rec_head + rec_count) % REC_FIFO];
+                o[0] = (int16_t)(rec_prev[0] + (int32_t)(((int64_t)(rec_cur[0] - rec_prev[0]) * t) >> 16));
+                o[1] = (int16_t)(rec_prev[1] + (int32_t)(((int64_t)(rec_cur[1] - rec_prev[1]) * t) >> 16));
+                rec_count++;
+            }
+            rec_frac += rec_step;
+        }
+        rec_frac -= 1ull << 32;
+    }
+    rec_deliver();
+    if (rec_client && rec_client->rpend.active && uptime_ms() - rec_progress > 2000) {
+        printf("ses: kayıt ilerlemiyor (denetleyici örnek vermiyor)\n");
+        answer(&rec_client->rpend.req, -E_IO);
+        rec_client->rpend.active = false;
+    }
+}
+
 static void pump(void) {
+    if (recording) rec_pump();
     if (!running) return;
     update_played();
     for (int i = 0; i < MAX_CLIENTS; i++) fill(&clients[i]);
@@ -568,9 +767,10 @@ static int main_port;
 static bool ticking;
 
 static void update_timer(void) {
-    if (running == ticking) return;
-    timer_set(main_port, running ? 10 : 0, running ? 10 : 0);
-    ticking = running;
+    bool want = running || recording;
+    if (want == ticking) return;
+    timer_set(main_port, want ? 10 : 0, want ? 10 : 0);
+    ticking = want;
 }
 
 static void handle(struct ipc_msg *m) {
@@ -584,6 +784,7 @@ static void handle(struct ipc_msg *m) {
         msg_set_text(&resp, card_name);
         resp.arg[1] = volume;
         resp.arg[2] = open_streams();
+        resp.arg[3] = adc >= 0 && has_in_stream;
         break;
     case SND_ATTACH:
         r = attach(m->sender, m->cap);
@@ -612,7 +813,22 @@ static void handle(struct ipc_msg *m) {
         break;
     case SND_CLOSE:
         if (c && c->open) close_stream(c, -E_PIPE, false);
+        if (c) rec_stop(c, false);
         break;
+    case SND_REC_OPEN:
+        if (!c) { r = -E_BADF; break; }
+        r = rec_open(c, (uint32_t)m->arg[0], (uint32_t)m->arg[1], (uint32_t)m->arg[2]);
+        break;
+    case SND_READ: {
+        uint32_t len = (uint32_t)m->arg[0];
+        if (!c || rec_client != c) { r = -E_BADF; break; }
+        if (len < rec_fsize || len > c->size || len > SND_BUF_SIZE) { r = -E_INVAL; break; }
+        if (c->rpend.active) { r = -E_BUSY; break; }
+        c->rpend.active = true; c->rpend.req = *m; c->rpend.len = len;
+        reply = false;
+        rec_deliver();
+        break;
+    }
     case SND_VOLUME:
         if (m->arg[0] >= 0) volume = m->arg[0] > 100 ? 100 : (int)m->arg[0];
         r = volume;
@@ -631,7 +847,8 @@ int main(void) {
     main_port = port_create();
     if (main_port < 0) return 1;
     if (!init_controller()) return 1;
-    printf("ses: %s, çıkış: %s\n", card_name, outputs);
+    if (adc >= 0 && has_in_stream) printf("ses: %s, çıkış: %s, giriş: %s\n", card_name, outputs, inputs);
+    else printf("ses: %s, çıkış: %s\n", card_name, outputs);
     if (name_register("ses", main_port) < 0) { printf("ses: isim kaydı başarısız\n"); return 1; }
 
     for (;;) {
