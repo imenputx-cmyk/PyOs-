@@ -221,7 +221,17 @@ indir -ca /disk1/yanlis.pem https://deneme.pyos:8443/selam.txt -\n{bekle:3000}\
 indir -ca /disk1/ca.pem https://baska.pyos:8443/selam.txt -\n{bekle:3000}\
 indir -ca /disk1/ca.pem https://10.0.2.2:8443/selam.txt -\n{bekle:3000}indir https://deneme.pyos:8443/selam.txt -\n{bekle:4000}\
 mkdir -p /www\necho ipv6 ile merhaba > /www/m.txt\nweb-sunucu 8080 /www &\n{bekle:1500}\
-indir http://[fec0::5054:ff:fe12:3456]:8080/m.txt -\n{bekle:3000}ag-bilgi\n{bekle}
+indir http://[fec0::5054:ff:fe12:3456]:8080/m.txt -\n{bekle:3000}ag-bilgi\n{bekle}kaydet /k.wav 1\n{bekle:3000}
+
+TEST_USB := {git:47,780}{tık}{git:100,723}{tık}{bekle:3000}cat /disk1/dortk.txt\n{bekle}\
+cp /disk1/dortk.txt /disk1/kopya.txt\n{bekle}\
+{monitör:device_add usb-storage,id=u1,drive=stick,bus=xhci.0,port=1.3}{bekle:5000}cat /disk2/takilan.txt\n{bekle}\
+echo yazildi > /disk2/yeni.txt\nçıkar /disk2\n{bekle:2000}{monitör:device_del u1}{bekle:3000}çıkar /disk1\n{bekle:2000}
+TEST_USB_QEMU = --qemu=-device --qemu=qemu-xhci,id=xhci \
+    --qemu=-device --qemu=usb-hub,bus=xhci.0,port=1 --qemu=-device --qemu=usb-kbd,bus=xhci.0,port=1.1 \
+    --qemu=-drive --qemu=file=$(BUILD)/test-4k.img,format=raw,if=none,id=d4k --qemu=-device --qemu=usb-bot,id=bot,bus=xhci.0,port=1.2 \
+    --qemu=-device --qemu=scsi-hd,bus=bot.0,drive=d4k,logical_block_size=4096,physical_block_size=4096 \
+    --qemu=-drive --qemu=file=$(BUILD)/test-stick.img,format=raw,if=none,id=stick
 
 TEST_FIX := {tuş:ctrl-alt-t}{bekle:1500}bekle 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}bekle -y 100\n{bekle:1500}{tuş:ctrl-c}{bekle:500}\
 echo gui-ctrlc-tamam > /t5.txt\nls /disk1 > /t6.txt\ncat /disk1/merhaba.txt > /t7.txt\ndf > /t8.txt\n\
@@ -295,6 +305,7 @@ test: $(ISO) $(DISK)
 	@# "deneme.pyos" ve 10.0.2.2 icin sertifikali yerel HTTPS sunucusu. Dogru kokle adla ve IP ile
 	@# iner; baska kokle, sertifikada olmayan adla ya da bilgisayarin kokleriyle reddedilir.
 	@# Sonra IPv6: SLAAC adresi ve kendi IPv6 adresindeki web sunucusundan indirme.
+	@# Sonra ses kaydi (giris sessiz: "none" ses arka ucu).
 	cp $(DISK) $(BUILD)/test-disk.img
 	mkdir -p $(BUILD)/tls $(BUILD)/disk-tls
 	cd $(BUILD)/tls && openssl req -x509 -newkey rsa:2048 -nodes -keyout ca.key -out ca.pem -days 30 \
@@ -312,13 +323,36 @@ test: $(ISO) $(DISK)
 	timeout 120 python3 tools/https_sunucu.py $(BUILD)/www $(BUILD)/tls/zincir.pem $(BUILD)/tls/srv.key 8443 > /dev/null 2>&1 & H=$$!; \
 	sleep 1; \
 	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-rtl.png --disk $(BUILD)/test-disk.img --disk2 $(BUILD)/test-tls.img \
-	    --smp 4 --settle 3 --wait "masaüstü hazır" --qemu=-nic --qemu=user,model=rtl8139 --type "$(TEST_TLS)" > $(BUILD)/test-rtl.log; \
+	    --smp 4 --settle 3 --wait "masaüstü hazır" --qemu=-nic --qemu=user,model=rtl8139 \
+	    --qemu=-audiodev --qemu=none,id=ses0 --qemu=-device --qemu=ich9-intel-hda --qemu=-device --qemu=hda-duplex,audiodev=ses0 \
+	    --type "$(TEST_TLS)" > $(BUILD)/test-rtl.log; \
 	kill $$Y $$H 2>/dev/null; \
 	grep -q "rtl8139: Realtek RTL8139" $(BUILD)/test-rtl.log && grep -q "ag-test: 10/10 geçti" $(BUILD)/test-rtl.log \
 	    && [ "$$(grep -c '^agdan usb bellege merhaba' $(BUILD)/test-rtl.log)" -ge 2 ] \
 	    && grep -q "güvenilir bir köke bağlanmıyor" $(BUILD)/test-rtl.log \
 	    && grep -q "sertifika bu adrese ait değil" $(BUILD)/test-rtl.log \
+	    && grep -q "/k.wav yazıldı" $(BUILD)/test-rtl.log \
 	    && grep -q "^ipv6 ile merhaba" $(BUILD)/test-rtl.log && grep -q "fec0::5054:ff:fe12:3456 (SLAAC)" $(BUILD)/test-rtl.log \
 	    && [ "$$(grep -c 'güvenilir bir köke bağlanmıyor' $(BUILD)/test-rtl.log)" -ge $(if $(CA_BUNDLE),2,1) ] \
 	    && ! grep -q "çöktü" $(BUILD)/test-rtl.log \
 	    && echo "TEST 5 BASARILI ($(BUILD)/test-rtl.png)" || (echo "TEST 5 BASARISIZ ($(BUILD)/test-rtl.log)"; exit 1)
+	@# TEST 6: USB hub; hub'in arkasinda klavye ve 4 KiB sektorlu disk; calisirken bellek takma,
+	@# yazma, guvenle cikarma ve cekme. Sonunda iki diskin dosya sistemi denetlenir.
+	cp $(DISK) $(BUILD)/test-disk.img
+	mkdir -p $(BUILD)/disk-4k $(BUILD)/disk-stick
+	echo "dort kilobaytlik diskten merhaba" > $(BUILD)/disk-4k/dortk.txt
+	echo "sonradan takilan bellekten merhaba" > $(BUILD)/disk-stick/takilan.txt
+	python3 tools/disk4k.py $(BUILD)/test-4k.img $(BUILD)/disk-4k/dortk.txt
+	LABEL=TAKILAN python3 tools/mkdisk.py $(BUILD)/test-stick.img $(DISK_SIZE) $(BUILD)/disk-stick
+	python3 tools/qemu_test.py $(ISO) $(BUILD)/test-usb.png --disk $(BUILD)/test-disk.img --smp 4 --settle 3 \
+	    --wait "masaüstü hazır" $(TEST_USB_QEMU) --type "$(TEST_USB)" > $(BUILD)/test-hub.log
+	grep -q "usb: hub:" $(BUILD)/test-hub.log && grep -q "4 KiB blok" $(BUILD)/test-hub.log \
+	    && grep -q "^dort kilobaytlik diskten merhaba" $(BUILD)/test-hub.log \
+	    && grep -q "^sonradan takilan bellekten merhaba" $(BUILD)/test-hub.log \
+	    && grep -q "/disk2 güvenle çıkarılabilir" $(BUILD)/test-hub.log && grep -q "çıkarıldı" $(BUILD)/test-hub.log \
+	    && grep -q "/disk1 güvenle çıkarılabilir" $(BUILD)/test-hub.log && ! grep -q "çöktü" $(BUILD)/test-hub.log \
+	    && dd if=$(BUILD)/test-stick.img of=$(BUILD)/test-part.img bs=512 skip=2048 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && dd if=$(BUILD)/test-4k.img of=$(BUILD)/test-part.img bs=4096 skip=256 status=none \
+	    && fsck.fat -n $(BUILD)/test-part.img > /dev/null \
+	    && echo "TEST 6 BASARILI ($(BUILD)/test-usb.png)" || (echo "TEST 6 BASARISIZ ($(BUILD)/test-hub.log)"; exit 1)

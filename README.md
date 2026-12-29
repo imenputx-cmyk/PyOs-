@@ -29,6 +29,12 @@ x86_64 için, C ile sıfırdan yazılan, mikroçekirdek tabanlı, çok çekirdek
     başka bir dosya verir. IP adresiyle de bağlanılır (`https://10.0.2.2/`): o zaman IP adresi
     sertifikada yazmalıdır (BearSSL bunu denetlemediği için indir kendisi denetler). Şifreleme anahtarları için çekirdekte bir **rastgelelik havuzu** var:
     her kesmenin geliş anı ve varsa işlemcinin donanım üreteci (RDRAND/RDSEED) karıştırılır.
+  - **IPv6:** Kart yerel adresini (`fe80::`) kendisi kurar, genel adresini yönlendiricinin duyurusundan
+    alır (SLAAC). `ping fec0::2`, `ping -6 ad`, `indir http://[fec0::2]:8080/`; `web-sunucu` IPv6
+    istemcilere de cevap verir; `ag-bilgi` adresleri gösterir. DHCPv6 yok.
+  - **Mikrofon / hat girişi:** `kaydet ses.wav 5` beş saniye kaydeder (`-h 16000` hızı değiştirir),
+    `cal ses.wav` ile dinlenir. Aynı anda tek program kayıt yapabilir; çalmayla birlikte çalışır.
+  - **4 KiB sektörlü USB diskler** de okunup yazılır.
   - **`/sistem/hosts`:** Bir ada elle IP vermek için (Unix'teki `/etc/hosts` gibi):
     `echo 10.0.2.2 deneme.pyos > /sistem/hosts`.
   - **Kayıp kesmeye dayanıklı disk sürücüleri:** NVMe sürücüsü bazen açılışta takılıyordu: denetleyici
@@ -147,7 +153,8 @@ make run-ag     # ağ ile; bilgisayardaki http://localhost:8080 PyOs'taki web-su
 make run-uefi   # QEMU'da UEFI ile çalıştırır
 make test       # otomatik deneme: disksiz açılış; diskle masaüstü, terminalde komutlar, oturumu kapatma;
                 # Ctrl+C, pano, ikinci disk, çözünürlük; Aşama 7: PS/2'siz (USB klavye/fare),
-                # NVMe + USB bellek, ağ testi, ses kaydında 440 Hz denetimi
+                # NVMe + USB bellek, ağ testi, ses kaydında 440 Hz denetimi; RTL8139, HTTPS,
+                # IPv6, mikrofon; USB hub, 4 KiB sektörlü disk, takıp çıkarma
 make clean      # derleme çıktılarını siler
 ```
 
@@ -226,11 +233,12 @@ kendi deneme kabuğu açılır.
 | `bekle [-y] <saniye>` | Bekler (`-y`: işlemciyi meşgul ederek). Ctrl+C denemesi için |
 | `fpu-test` | Kayan noktalı sayı yazmaçlarının görev değişiminde korunduğunu dener |
 | `ag-bilgi` | Ağ kartı, MAC, IP adresi, ağ geçidi, DNS, paket sayıları. `ag-bilgi dns 1.1.1.1` DNS sunucusunu değiştirir |
-| `ping [-c sayı] <adres>` | ICMP yankı isteği gönderir, gidiş-dönüş süresini ölçer |
+| `ping [-c sayı] [-4\|-6] <adres>` | ICMP yankı isteği gönderir (IPv4 ya da IPv6), gidiş-dönüş süresini ölçer |
 | `indir [-ca kök.pem] <http(s)://...> [dosya]` | HTTP ya da HTTPS ile dosya indirir (`-`: ekrana yazar). Yönlendirmeleri izler; sertifikayı denetler |
 | `web-sunucu [port] [klasör]` | Klasördeki dosyaları HTTP ile sunar, klasörleri listeler |
 | `ag-test` | TCP/UDP soketlerini dener (`tools/yanki_sunucu.py` ile birlikte) |
 | `cal <dosya.wav>` | WAV çalar. `cal -ton <Hz> [ms]` sinüs sesi, `cal -ses [0-100]` ses düzeyi. Ctrl+C susturur. Birkaçı aynı anda çalabilir (`&`) |
+| `kaydet [-h hız] <dosya.wav> [saniye]` | Mikrofondan / hat girişinden WAV dosyasına kayıt (varsayılan 5 saniye, 48000 Hz, 1 kanal) |
 
 ## Servisler (`userspace/servers/`)
 
@@ -245,7 +253,7 @@ kendi deneme kabuğu açılır.
 | `e1000` | Intel e1000/e1000e ağ kartı sürücüsü (`ag-karti`): ham Ethernet çerçeveleri, paylaşılan bellekte 64 yuva |
 | `rtl8139` | Realtek RTL8139 ağ kartı sürücüsü (`ag-karti`, aynı protokol). Kesme yerine yoklama |
 | `ag` | Ağ sunucusu: lwIP ile TCP/IP, DHCP, DNS, ping. Programlara soket arayüzü sunar (`pyos/net.h`) |
-| `ses` | Intel HD Audio ses sürücüsü: kodek tarama, çıkış yolları, 4 programa kadar karıştırma, 48 kHz'e yeniden örnekleme (`pyos/sound.h`) |
+| `ses` | Intel HD Audio ses sürücüsü: kodek tarama, çıkış yolları, 4 programa kadar karıştırma, 48 kHz'e yeniden örnekleme, mikrofon / hat girişi kaydı (`pyos/sound.h`) |
 | `dosya` | FAT32 dosya sistemi sunucusu. `disk0` için `dosya`, diğer diskler için `dosya1`… adıyla kaydolur (`/disk1`…) |
 | `yanki` | Gelen mesajı geri gönderen deneme sunucusu (`ipc-test` kullanır) |
 
@@ -299,7 +307,7 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 | `userspace/programs/` | Kullanıcı programları |
 | `userspace/servers/` | Sürücüler ve servisler (kullanıcı alanında) |
 | `userspace/lwip/` | lwIP'nin PyOs ayarları (`lwipopts.h`) ve derleyici uyarlaması (`arch/cc.h`) |
-| `third_party/lwip/` | lwIP 2.2.0 kaynak kodu (BSD lisansı, `COPYING`), değiştirilmeden |
+| `third_party/lwip/` | lwIP 2.2.0 kaynak kodu (BSD lisansı, `COPYING`; IPv4 ve IPv6), değiştirilmeden |
 | `third_party/bearssl/` | BearSSL 0.6 kaynak kodu (MIT lisansı, `LICENSE.txt`), değiştirilmeden: TLS (HTTPS) |
 | `kernel/src/lib/random.c` | Rastgelelik havuzu: kesme zamanları + RDRAND/RDSEED (`SYS_ENTROPY`) |
 | `disk/` | Diskin içeriği (kalıba kopyalanır) |
@@ -309,6 +317,7 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 | `tools/ornek_ses.py`, `tools/wav_frekans.py` | Örnek WAV dosyasını üretir; testte kaydedilen sesin frekansını ölçer (`-birlikte`: karışık seslerde her frekansı arar) |
 | `tools/ton_wav.py` | İstenen frekans, hız ve bit sayısında WAV üretir (yeniden örnekleme testi) |
 | `tools/https_sunucu.py` | HTTPS testi için bilgisayarda çalışan yerel HTTPS sunucusu |
+| `tools/disk4k.py` | 4 KiB sektörlü USB disk testi için kalıp oluşturur |
 
 ## Yol haritası
 
@@ -332,9 +341,11 @@ hata ekranını gösterir ve diğer tüm çekirdekleri durdurur:
 - USB: USB ses/ağ/yazıcı aygıtları desteklenmez. USB 2 hub arkasındaki yavaş aygıtların ayarı QEMU'da denenemedi (QEMU'nun
   USB 2 hub'ı yok).
 - Ağ: Intel e1000 ailesi ve Realtek RTL8139. Yaygın Realtek gigabit kartları (RTL8111/8168, `r8169`)
-  ve kablosuz kartlar yok; aynı anda tek ağ kartı kullanılır. IPv6 yok.
+  ve kablosuz kartlar yok (QEMU bunları taklit etmediği için denenemezdi); aynı anda tek ağ kartı kullanılır.
+  IPv6'da DHCPv6 yok, adres sadece SLAAC ile alınır; IPv6 QEMU'nun sanal ağında denendi.
 - HTTPS: sadece `indir` kullanır (`web-sunucu` şifresiz). Sertifika iptal listeleri denetlenmez. Saat (RTC) yanlışsa sertifikalar
   "süresi dolmuş" görünür.
-- Ses: sadece çıkış (mikrofon yok); aynı anda en fazla 4 program. Yeniden örnekleme basit (doğrusal
+- Ses: aynı anda en fazla 4 program çalar, 1 program kaydeder; kayıt tek kanallı. Gerçek donanımda
+  mikrofon denenmedi. Yeniden örnekleme basit (doğrusal
   aradeğerleme); 48 kHz'den yüksek hızlar biraz kalite kaybeder. 4 yüksek ses birlikte kırpılabilir.
 - Ctrl+C, programın açtığı dosyaları kaydetmeden kapatır (Unix'teki gibi programa haber verilmez).
