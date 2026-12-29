@@ -998,6 +998,11 @@ static void handle(struct ipc_msg *m) {
     case MOUSE_EVENT:
         mouse_event((int)m->arg[0], (int)m->arg[1], (int)m->arg[2], (int)m->arg[3]);
         break;
+    case MOUSE_ABS_EVENT: {                      /* tablet: ekrandaki yere cevir */
+        int x = (int)(m->arg[0] * (W - 1) / MOUSE_ABS_MAX), y = (int)(m->arg[1] * (H - 1) / MOUSE_ABS_MAX);
+        mouse_event(x - mx, y - my, (int)m->arg[2], (int)m->arg[3]);
+        break;
+    }
     case IPC_TYPE_TIMER:
         update_clock();
         subscribe_input();

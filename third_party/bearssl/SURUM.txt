@@ -1,0 +1,5 @@
+BearSSL 0.6 (https://www.bearssl.org/), MIT lisansli (LICENSE.txt).
+Kaynak: Ubuntu arsivindeki ozgun kaynak paketi bearssl_0.6+dfsg.1.orig.tar.xz
+  sha256 102a625bd8f6155260867a50c508df8d8c3f796985dd744df1a68e5cd1a79004
+Sadece inc/ ve src/ alindi, hicbir dosya degistirilmedi. PyOs'a ozel ayarlar
+Makefile'daki BEARSSL_CFLAGS'tadir (/dev/urandom ve time() kullanilmaz).

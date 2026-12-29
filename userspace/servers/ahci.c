@@ -10,8 +10,9 @@
  *  - Komut bitince denetleyici kesme (MSI) gonderir; cekirdek bunu portumuza
  *    mesaj olarak iletir.
  *
- * Her SATA disk "disk0", "disk1"... adiyla kaydolur (hepsi ayni porta; istekteki
- * arg3 diski secer). Istemciler BLK_* isteklerini gonderir (pyos/block.h). */
+ * Her SATA disk ilk bos "diskN" adiyla kaydolur (hepsi ayni porta; istekteki
+ * arg3 = N diski secer). Bitince "ahci-hazir" adini alir: sonraki disk suruculeri
+ * (NVMe, USB) bunu bekler ki disk numaralari her acilista ayni olsun. Istemciler BLK_* isteklerini gonderir (pyos/block.h). */
 #include <pyos.h>
 #include <pyos/block.h>
 
@@ -94,6 +95,7 @@ struct disk {
     uint8_t           *dma;      /* sanal adres */
     uint64_t           dma_phys;
     uint64_t           sectors;
+    int                number;   /* diskN */
     char               model[41];
 };
 
@@ -140,11 +142,17 @@ static void port_start(struct disk *d) {
 
 /* Komut bitene kadar bekle: kesme varsa mesajini, yoksa yoklayarak. */
 static int wait_command(struct disk *d) {
+    long start = uptime_ms();
+    bool armed = false;
+    int err = 0;
     for (long spins = 0; ; spins++) {
         uint32_t is = px_read(d, PX_IS);
-        if (is & IS_TFES) { px_write(d, PX_IS, is); return -E_IO; }
+        if (is & IS_TFES) { px_write(d, PX_IS, is); err = -E_IO; break; }
         if (!(px_read(d, PX_CI) & 1)) { px_write(d, PX_IS, is); break; }
+        if (uptime_ms() - start > 30000) { err = -E_TIMEDOUT; break; }   /* disk cevap vermiyor */
         if (irq_port >= 0) {
+            /* Kesme kaybolursa sonsuza kadar uyumamak icin 50 ms'de bir de bak */
+            if (!armed) { timer_set(irq_port, 50, 50); armed = true; }
             struct ipc_msg m;
             port_recv(irq_port, &m);
             hba_write(HBA_IS, hba_read(HBA_IS));          /* denetleyici seviyesinde de temizle */
@@ -152,6 +160,8 @@ static int wait_command(struct disk *d) {
             yield();
         }
     }
+    if (armed) timer_set(irq_port, 0, 0);
+    if (err) return err;
     if (px_read(d, PX_TFD) & TFD_ERR) return -E_IO;
     return 0;
 }
@@ -330,22 +340,21 @@ static long transfer(struct disk *d, struct client *c, uint64_t lba, uint64_t co
     return run_command(d, write ? ATA_WRITE_DMA_EXT : ATA_READ_DMA_EXT, lba, (uint16_t)count, write, chunks, n);
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    storage_wait(argc, argv);
     if (!init_controller()) return 1;
     for (int i = 0; i < disk_count; i++)
         printf("ahci: port %d: %s, %lu MiB\n", disks[i].port, disks[i].model,
                (unsigned long)(disks[i].sectors / 2048));
-    if (disk_count == 0) { printf("ahci: bağlı SATA disk yok\n"); return 0; }
+    if (disk_count == 0) printf("ahci: bağlı SATA disk yok\n");
 
-    /* Her disk bir adla kaydolur. disk0 en son: onu goren istemci digerlerinin
-     * de hazir oldugunu bilir (ek disklerin dosya sunuculari buna guvenir). */
     int port = port_create();
     if (port < 0) return 1;
-    for (int i = disk_count - 1; i >= 0; i--) {
-        char name[8];
-        snprintf(name, sizeof name, "disk%d", i);
-        if (name_register(name, port) < 0) { printf("ahci: %s kaydedilemedi\n", name); return 1; }
+    for (int i = 0; i < disk_count; i++) {
+        disks[i].number = disk_register(port);
+        if (disks[i].number < 0) { printf("ahci: disk adı alınamadı\n"); return 1; }
     }
+    storage_ready("ahci", port);              /* disk olmasa da: sonrakiler beklemesin */
 
     struct ipc_msg m;
     int reply = IPC_NO_HANDLE;
@@ -354,7 +363,8 @@ int main(void) {
         reply = m.reply;
         long r;
         int di = (int)m.arg[BLK_ARG_DISK];
-        struct disk *d = di >= 0 && di < disk_count ? &disks[di] : NULL;
+        struct disk *d = NULL;
+        for (int i = 0; i < disk_count; i++) if (disks[i].number == di) d = &disks[i];
         if (!d && m.type != BLK_ATTACH) m.type = 0;      /* boyle disk yok */
         switch (m.type) {
         case BLK_INFO:

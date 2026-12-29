@@ -52,6 +52,8 @@
 
 /* ---- Eksikler ---- */
 #define SYS_KILL         38   /* (surec numarasi): alt sureci (ya da kendini) durdur; cikis kodu 130 */
+#define SYS_ENTROPY      40   /* (tampon, bayt <= 256): rastgelelik havuzundan tohum (kesme
+                                 zamanlari + varsa RDRAND/RDSEED); sifreleme ureteclerini tohumlamak icin */
 #define SYS_FB_MODE      39   /* (gen., yuk.): ekran cozunurlugunu degistir (sadece ekrani tutan surec);
                                  sonra SYS_FB_INFO + SYS_FB_MAP ile yeni ekran bellegi alinir */
 
@@ -78,6 +80,7 @@ struct spawn_req {
 #define E_AGAIN   11       /* simdi olmaz, sonra tekrar dene */
 #define E_NOMEM   12       /* bellek yetmedi */
 #define E_FAULT   14       /* gecersiz bellek adresi */
+#define E_BUSY    16       /* mesgul (baska biri kullaniyor) */
 #define E_EXIST   17       /* zaten var */
 #define E_INVAL   22       /* gecersiz arguman */
 #define E_MFILE   24       /* tutamak tablosu dolu */
@@ -90,4 +93,12 @@ struct spawn_req {
 #define E_ISDIR   21       /* bu bir klasor */
 #define E_NOSPC   28       /* diskte yer kalmadi */
 #define E_NAMETOOLONG 36   /* ad cok uzun */
+#define E_ADDRINUSE  98    /* adres (port) kullanimda */
+#define E_NETUNREACH 101   /* aga ulasilamiyor */
+#define E_CONNRESET  104   /* baglanti karsi tarafca kesildi */
+#define E_NOTCONN    107   /* bagli degil */
+#define E_TIMEDOUT   110   /* sure doldu */
+#define E_CONNREFUSED 111  /* baglanti reddedildi */
+#define E_HOSTUNREACH 113  /* bilgisayara ulasilamiyor */
+#define E_NOHOST     200   /* bu ad bulunamadi (DNS) - PyOs'a ozel */
 #define E_NOTEMPTY 39      /* klasor bos degil */

@@ -21,6 +21,7 @@ TR_KEYS = {
     '\t': 'tab', '\x03': 'ctrl-c',
     '\ue000': 'up', '\ue001': 'down', '\ue002': 'left', '\ue003': 'right',
     '+': 'shift-4', '%': 'shift-5', '&': 'shift-6', '(': 'shift-8', ')': 'shift-9',
+    '[': 'alt_r-8', ']': 'alt_r-9',
 }
 
 def key_for(ch):
@@ -38,6 +39,8 @@ def main():
     ap.add_argument('--settle', type=float, default=1.0, help='yazdiktan sonra beklenecek saniye')
     ap.add_argument('--disk', help='SATA diski olarak takilacak kalip (degistirilir!)')
     ap.add_argument('--disk2', help='ikinci SATA diski (disk1)')
+    ap.add_argument('--nvme', action='append', default=[], help='NVMe diski olarak takilacak kalip (birden cok olabilir)')
+    ap.add_argument('--qemu', action='append', default=[], help='QEMU\'ya eklenecek arguman (ornek: --qemu=-nic --qemu=user)')
     ap.add_argument('--uefi', help='UEFI aygit yazilimi (OVMF) dosyasi')
     ap.add_argument('--vga', help='ekran karti (ornek: none,bochs-display ya da virtio)')
     ap.add_argument('--screen-w', type=int, default=1280)
@@ -54,6 +57,9 @@ def main():
         + (['-drive', f'file={args.disk2},format=raw,if=none,id=disk1',
             '-device', 'ide-hd,drive=disk1,bus=ide.1'] if args.disk2 else [])
         + (['-drive', f'if=pflash,format=raw,readonly=on,file={args.uefi}'] if args.uefi else [])
+        + [a for i, n in enumerate(args.nvme) for a in
+           ('-drive', f'file={n},format=raw,if=none,id=nvm{i}', '-device', f'nvme,serial=PYOS{i},drive=nvm{i}')]
+        + args.qemu
         + ((['-vga', 'none', '-device', args.vga.split(',', 1)[1]] if args.vga.startswith('none,')
             else ['-vga', args.vga]) if args.vga else []))
     try:
@@ -68,7 +74,8 @@ def main():
         pos = [args.screen_w // 2, args.screen_h // 2]   # pencere sunucusu imleci ortada baslatir
         # Ozel isaretler: {bekle} 1 sn, {bekle:300} 300 ms, {yukarı} {aşağı} {sol} {sağ} oklar,
         # {tuş:ctrl-alt-t} herhangi bir tus birlesimi, {git:x,y} imleci ekranda (x,y)'ye goturur,
-        # {tık} {çifttık} {sağtık} fare dugmeleri, {bas} ... {bırak} basili tutup surukleme.
+        # {tık} {çifttık} {sağtık} fare dugmeleri, {bas} ... {bırak} basili tutup surukleme,
+        # {monitör:device_del u1} QEMU monitorune ham komut.
         for part in re.split(r'(\{[^}]*\})', text):
             if not part: continue
             if part.startswith('{') and part.endswith('}'):
@@ -78,6 +85,7 @@ def main():
                 elif name in ('yukarı', 'aşağı', 'sol', 'sağ'):
                     send("sendkey " + {'yukarı': 'up', 'aşağı': 'down', 'sol': 'left', 'sağ': 'right'}[name])
                 elif name == 'tuş': send("sendkey " + arg)
+                elif name == 'monitör': send(arg); time.sleep(0.3)   # ham QEMU komutu (orn. device_add)
                 elif name == 'git':
                     x, y = (int(v) for v in arg.split(','))
                     dx, dy = x - pos[0], y - pos[1]

@@ -12,6 +12,7 @@
 struct pci_device {
     struct pci_info info;            /* programlara da verilen ozet bilgi */
     int             msi_slot;        /* ayrilmis MSI kesme yuvasi (-1: yok) */
+    volatile uint32_t *msix_table;   /* MSI-X tablosu (eslenmisse) */
 };
 
 void               pci_init(void);
@@ -26,3 +27,6 @@ void     pci_write(struct pci_device *d, uint8_t off, uint8_t width, uint32_t va
 /* MSI: aygit kesmesini dogrudan bir islemci cekirdegine "mesaj" olarak gondersin.
  * Eski kesme hatlarindan (INTx) daha basit ve paylasilmaz. 0 ya da -hata. */
 int      pci_enable_msi(struct pci_device *d, uint8_t vector, uint32_t lapic_id);
+/* MSI-X: MSI'in gelismis hali (NVMe, ag kartlari). Tablodaki ilk girdi kullanilir. */
+int      pci_enable_msix(struct pci_device *d, uint8_t vector, uint32_t lapic_id);
+bool     pci_has_msi(struct pci_device *d);      /* klasik MSI var mi */

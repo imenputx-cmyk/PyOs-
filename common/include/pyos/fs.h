@@ -27,6 +27,7 @@
 #define FS_STATFS  12    /* -> arg0 = kume boyutu, arg1 = toplam kume, arg2 = bos kume; data = etiket */
 #define FS_TRUNCATE 13   /* arg0 = no, arg1 = yeni boyut */
 #define FS_FSTAT   14    /* arg0 = no -> arg1 = boyut, arg2 = ozellik, arg3 = degisme zamani */
+#define FS_UNMOUNT 15    /* her seyi diske yaz ve diski birak (guvenle cikarma); kok disk icin -E_BUSY */
 
 /* Acma bayraklari (POSIX ile ayni degerler) */
 #define O_RDONLY    0x0000

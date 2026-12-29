@@ -7,12 +7,14 @@
 #include <stdbool.h>
 #include <stdarg.h>
 #include <string.h>
+#include <stdlib.h>
 #include <format.h>
 #include <pyos/syscalls.h>
 #include <pyos/ipc.h>
 #include <pyos/names.h>
 #include <pyos/pci.h>
 #include <pyos/fs.h>
+#include <pyos/net.h>
 #include <utf8.h>
 
 static inline long syscall3(long n, long a1, long a2, long a3) {
@@ -70,6 +72,7 @@ static inline long  mem_phys(int h, size_t off)        { return syscall3(SYS_MEM
 static inline int  irq_bind(int irq, int h)           { return (int)syscall3(SYS_IRQ_BIND, irq, h, 0); }
 static inline long io_in8(uint16_t port)              { return syscall3(SYS_IO_IN, port, 1, 0); }
 static inline long io_out8(uint16_t port, uint8_t v)  { return syscall3(SYS_IO_OUT, port, 1, v); }
+static inline long entropy(void *buf, size_t len)    { return syscall3(SYS_ENTROPY, (long)buf, (long)len, 0); }
 static inline void *mmio_map(uint64_t phys, size_t size) { return (void *)syscall3(SYS_MMIO_MAP, (long)phys, (long)size, 0); }
 static inline int  pci_info(struct pci_info *out)     { return (int)syscall3(SYS_PCI_INFO, (long)out, 0, 0); }
 static inline long pci_read(int off, int width)       { return syscall3(SYS_PCI_READ, off, width, 0); }
@@ -88,6 +91,11 @@ int  ipc_reply(struct ipc_msg *req, struct ipc_msg *resp);        /* istegin cev
 int  name_register(const char *name, int port);
 int  name_lookup(const char *name);                               /* tutamak ya da -hata */
 int  name_wait(const char *name, int timeout_ms);                 /* kaydolana kadar bekle */
+/* Disk suruculeri: argv'deki "<surucu>-hazir" adlarini bekle (oncekiler numara alsin),
+ * ilk bos "diskN" adini al (N ya da -hata), bitince "<ad>-hazir" olarak duyur. */
+void storage_wait(int argc, char **argv);
+int  disk_register(int port);
+int  storage_ready(const char *driver, int port);
 
 int printf(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 int puts(const char *s);
@@ -133,6 +141,7 @@ const char *strerror(int e);
 /* PyOs'a ozel yardimcilar */
 int   fs_usage(struct fs_usage *u);                 /* disk boyutu ve bos alan (kok disk) */
 int   fs_usage_at(const char *path, struct fs_usage *u);   /* yolun bulundugu disk */
+int   fs_eject(const char *path);                   /* diski guvenle cikar (/disk1...) */
 int   fs_volume_of(const char *path);               /* 0: kok disk, 1: /disk1 (takiliysa)... */
 int   path_resolve(const char *path, char *out, size_t size);   /* mutlak, sade yol */
 /* Diskteki programi baslat. argv NULL ile biter; extra: "AD=DEGER" ekleri (NULL ile biter, NULL olabilir).
@@ -149,3 +158,32 @@ void  free(void *p);
 void *calloc(size_t n, size_t size);
 void *realloc(void *p, size_t size);
 char *strdup(const char *s);
+
+/* ================= Ag (lib/net.c) =================
+ * IPv4 adresleri tek sayidir: NET_IP(10, 0, 2, 2). Hata olunca -E_... doner. */
+int   net_info(struct net_info *out);
+int   net_resolve(const char *host, uint32_t *ip);          /* "10.0.2.2" ya da "ornek.com" */
+long  net_ping(uint32_t ip, int seq, int timeout_ms);       /* gidis-donus ms ya da -hata */
+int   net_set_dns(int index, uint32_t ip);                  /* DNS sunucusunu elle ayarla */
+int   net_socket(int type);                                 /* NET_TCP / NET_UDP -> soket */
+int   net_connect(int s, uint32_t ip, int port);
+int   net_bind(int s, uint32_t ip, int port);
+int   net_listen(int s);
+int   net_accept(int s, uint32_t *ip, int *port);           /* yeni soket */
+long  net_send(int s, const void *buf, size_t n);           /* TCP: hepsini gonderir */
+long  net_recv(int s, void *buf, size_t n, int timeout_ms); /* 0: baglanti kapandi; zaman asimi 0 = sonsuz */
+long  net_sendto(int s, const void *buf, size_t n, uint32_t ip, int port);
+long  net_recvfrom(int s, void *buf, size_t n, uint32_t *ip, int *port, int timeout_ms);
+int   net_close(int s);
+int   net_sockname(int s, uint32_t *ip, int *port);
+char *net_ip_str(uint32_t ip, char *out);                   /* out en az 16 bayt */
+int   net_parse_ip(const char *s, uint32_t *ip);
+/* IPv4 ya da IPv6 (struct net_addr). family: 4, 6 ya da 0 (once IPv4, yoksa IPv6) */
+int   net_resolve_addr(const char *host, struct net_addr *a, int family);
+int   net_connect_addr(int s, const struct net_addr *a, int port);
+int   net_accept_addr(int s, struct net_addr *a, int *port);
+long  net_ping_addr(const struct net_addr *a, int seq, int timeout_ms);
+int   net_parse_addr(const char *s, struct net_addr *a);         /* "10.0.2.2" ya da "fec0::2" */
+char *net_addr_str(const struct net_addr *a, char *out);         /* out en az NET_ADDR_STRLEN */
+int   net_parse_ip6(const char *s, uint8_t out[16]);
+char *net_ip6_str(const uint8_t a[16], char *out);

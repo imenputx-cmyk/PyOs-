@@ -239,7 +239,8 @@ static void cmd_services(int argc, char **argv) {
         console_set_color(alive ? CONSOLE_GREEN : CONSOLE_RED);
         kprintf("  ● ");
         console_set_color(CONSOLE_TEXT);
-        kprintf("%-10s süreç %-4lu yeniden başlatma: %u\n", sv[i].name, sv[i].pid, sv[i].restarts);
+        if (sv[i].pid) kprintf("%-10s süreç %-4lu yeniden başlatma: %u\n", sv[i].name, sv[i].pid, sv[i].restarts);
+        else           kprintf("%-10s çalışmıyor (aygıt ya da disk yok)\n", sv[i].name);
     }
     char names[IPC_DATA_MAX + 1];
     int len = kname_list(names, sizeof names);

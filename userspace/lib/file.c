@@ -45,10 +45,11 @@ static int fs_connect(int v) {
     return 0;
 }
 
-/* v. birim (ek disk) takili mi? Sonuc surec boyunca saklanir. */
+/* v. birim (ek disk) takili mi? Takili degilse her seferinde yeniden bakilir:
+ * USB bellek sonradan takilabilir. */
 static bool vol_present(int v) {
     if (v <= 0 || v >= MAX_VOL) return v == 0;
-    if (vols[v].state == 0) fs_connect(v);
+    if (vols[v].state <= 0) fs_connect(v);
     return vols[v].state > 0;
 }
 
@@ -444,6 +445,22 @@ int sync(void) {
 
 int fs_usage(struct fs_usage *u) { return fs_usage_at("/", u); }
 
+int fs_eject(const char *path) {
+    char abs[FS_PATH_MAX];
+    if (path_resolve(path, abs, sizeof abs) < 0) return (int)fail(-E_NAMETOOLONG);
+    const char *rest;
+    int vol = vol_of(abs, &rest);
+    if (vol == 0) return (int)fail(-E_BUSY);              /* kok disk cikarilamaz */
+    struct ipc_msg m;
+    msg_init(&m, FS_UNMOUNT);
+    long r = fs_call_vol(vol, &m);
+    if (r < 0) return (int)fail(r);
+    handle_close(vols[vol].fs);
+    vols[vol].fs = -1;
+    vols[vol].state = 0;
+    return 0;
+}
+
 int fs_volume_of(const char *path) {
     char abs[FS_PATH_MAX];
     if (path_resolve(path, abs, sizeof abs) < 0) return 0;
@@ -565,6 +582,15 @@ const char *strerror(int e) {
     case E_SRCH:         return "böyle bir süreç yok";
     case E_INTR:         return "kesildi";
     case E_XDEV:         return "farklı diskler arasında taşınamaz";
+    case E_ADDRINUSE:    return "adres kullanımda";
+    case E_BUSY:         return "meşgul (başka bir program kullanıyor)";
+    case E_NETUNREACH:   return "ağa ulaşılamıyor";
+    case E_CONNRESET:    return "bağlantı karşı tarafça kesildi";
+    case E_NOTCONN:      return "bağlı değil";
+    case E_TIMEDOUT:     return "süre doldu";
+    case E_CONNREFUSED:  return "bağlantı reddedildi";
+    case E_HOSTUNREACH:  return "bilgisayara ulaşılamıyor";
+    case E_NOHOST:       return "bu ad bulunamadı (DNS)";
     case E_NOENT:        return "böyle bir dosya ya da klasör yok";
     case E_IO:           return "disk hatası";
     case E_NOEXEC:       return "çalıştırılabilir bir program değil";

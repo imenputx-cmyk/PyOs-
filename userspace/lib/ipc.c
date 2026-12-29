@@ -60,3 +60,27 @@ int name_wait(const char *name, int timeout_ms) {
         sleep_ms(10);
     }
 }
+
+void storage_wait(int argc, char **argv) {
+    for (int i = 1; i < argc; i++) {
+        int h = name_wait(argv[i], 15000);
+        if (h >= 0) handle_close(h);
+    }
+}
+
+int disk_register(int port) {
+    for (int n = 0; n < 8; n++) {
+        char name[8];
+        snprintf(name, sizeof name, "disk%d", n);
+        int r = name_register(name, port);
+        if (r == 0) return n;
+        if (r != -E_EXIST) return r;
+    }
+    return -E_NOMEM;
+}
+
+int storage_ready(const char *driver, int port) {
+    char name[32];
+    snprintf(name, sizeof name, "%s-hazir", driver);
+    return name_register(name, port);
+}

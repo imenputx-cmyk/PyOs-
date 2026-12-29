@@ -29,6 +29,16 @@ enum {
  * (abone, yani pencere sunucusu, ayni porttan uygulama isteklerini de alir). */
 #define KBD_EVENT  0x1003   /* (surucu -> abone) arg[0]=tus, arg[1]=degistiriciler, arg[2]=basildi mi */
 #define MOUSE_EVENT 0x1004  /* (surucu -> abone) arg[0]=dx, arg[1]=dy (asagi +), arg[2]=dugmeler, arg[3]=tekerlek */
+#define MOUSE_ABS_EVENT 0x1006  /* (surucu -> abone) mutlak konum (dokunmatik tablet):
+                                   arg[0]=x, arg[1]=y (0..MOUSE_ABS_MAX), arg[2]=dugmeler, arg[3]=tekerlek */
+#define MOUSE_ABS_MAX 32767
+
+/* Baska suruculerin (orn. USB) klavye surucusune girdi vermesi. Cevap beklenmez.
+ * Tuslar PS/2 tarama kodlarina cevrilip gonderilir: boylece Turkce Q duzeni,
+ * Ctrl+C ve tus kuyrugu tek yerde (klavye) kalir. */
+#define KBD_INJECT_SCANCODES 4   /* arg[0] = baytlar (ilki en dusuk bayt), arg[1] = kac bayt (en fazla 8) */
+#define KBD_INJECT_MOUSE     5   /* arg[0]=dx, arg[1]=dy (asagi +), arg[2]=dugmeler, arg[3]=tekerlek (asagi +) */
+#define KBD_INJECT_TABLET    6   /* arg[0]=x, arg[1]=y (0..MOUSE_ABS_MAX), arg[2]=dugmeler, arg[3]=tekerlek */
 
 /* Fare dugmeleri */
 #define MOUSE_LEFT   1
